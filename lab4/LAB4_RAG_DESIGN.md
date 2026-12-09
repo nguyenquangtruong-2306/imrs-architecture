@@ -1,96 +1,94 @@
 # Lab 4: Thiết kế phân hệ tra cứu tri thức RAG và ghi quyết định kiến trúc (ADR)
 
-- **Sinh viên thực hiện:** Nguyễn Quang Trường — MSSV: 29212730635
-- **Môn học:** CMU-SE 403 — Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
-- **Hệ thống mục tiêu:** Intelligent Medical Record System (IMRS) — Tính năng Trợ lý tra cứu phác đồ (RAG)
+- Sinh viên thực hiện: Nguyễn Quang Trường (MSSV: 29212730635)
+- Môn học: CMU-SE 403 - Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
+- Hệ thống: Intelligent Medical Record System (IMRS) - Trợ lý tra cứu phác đồ (RAG)
 
 ## 1. Bối cảnh phân hệ RAG
 
-IMRS mở rộng thêm tính năng "Trợ lý tra cứu phác đồ" trên kho khoảng 5.000 tài liệu PDF nội bộ của bệnh viện. Kho tài liệu chia làm hai nhóm truy cập: phác đồ chuyên môn (chỉ dành cho bác sĩ, `allowed_role = doctor`) và tài liệu hướng dẫn chung dành cho bệnh nhân (`allowed_role = patient` hoặc dùng chung). Khi người dùng đặt câu hỏi bằng ngôn ngữ tự nhiên, hệ thống tìm các đoạn văn bản phù hợp theo độ tương đồng Cosine có lọc theo quyền, sau đó gửi ngữ cảnh đã khử PII sang LLM nội bộ để tổng hợp câu trả lời kèm trích dẫn nguồn.
+IMRS bổ sung tính năng "Trợ lý tra cứu phác đồ" trên kho khoảng 5.000 tài liệu PDF nội bộ của bệnh viện. Kho tài liệu gồm hai nhóm truy cập: phác đồ chuyên môn chỉ dành cho bác sĩ (`allowed_role = doctor`) và tài liệu hướng dẫn phổ thông dành cho bệnh nhân (`allowed_role = patient`). Khi người dùng đặt câu hỏi bằng ngôn ngữ tự nhiên, hệ thống tìm các đoạn văn bản phù hợp theo độ đo Cosine có lọc theo quyền, rồi đưa ngữ cảnh đã khử PII vào LLM nội bộ để tổng hợp câu trả lời kèm trích dẫn nguồn.
 
-Toàn bộ các ràng buộc từ Lab 1 giữ nguyên: triển khai on-premise (`TC01`), 1 GPU NVIDIA RTX 4090 24GB VRAM (`TC02`), dữ liệu không rời mạng nội bộ (`TC03`), có mô hình dự phòng ngoại tuyến (`TC04`), ngân sách tối đa 15.000 USD (`BC01`) và thời hạn 4 tháng (`BC02`).
+Các ràng buộc từ Lab 1 vẫn được giữ nguyên: chạy hoàn toàn on-premise (`TC01`), có sẵn 1 GPU NVIDIA RTX 4090 24GB VRAM (`TC02`), dữ liệu không rời mạng nội bộ (`TC03`), có mô hình dự phòng ngoại tuyến (`TC04`), ngân sách tối đa 15.000 USD (`BC01`) và thời hạn 4 tháng (`BC02`).
 
-## 2. Nhiệm vụ 1: Phân tích Architectural Drivers cho phân hệ RAG
+## 2. Phân tích Architectural Drivers cho phân hệ RAG
 
-Sau khi gửi `context-pack.md` cùng mẫu prompt 6 phần cho công cụ AI để trích xuất danh sách drivers, tôi đối chiếu từng dòng với Lab 1 để lọc bỏ các con số AI tự đặt (ví dụ AI tự thêm "độ chính xác Recall@5 >= 95%" hoặc "thời gian nạp 5.000 PDF dưới 10 phút" — những con số này không có trong bối cảnh) và bổ sung các yêu cầu bị sót như khả năng thay thế mô hình embedding và cơ chế kiểm tra quyền ở phía máy chủ.
+Sau khi dùng mẫu prompt 6 phần kèm `context-pack.md` để AI liệt kê danh sách drivers ban đầu, tôi đối chiếu từng dòng với Lab 1 để loại bỏ những số liệu AI tự đặt (chẳng hạn AI tự thêm "Recall@5 >= 95%" hay "nạp 5.000 PDF dưới 10 phút" dù bối cảnh không hề nêu) và bổ sung các yếu tố bị bỏ sót như khả năng thay đổi mô hình embedding và việc ghi nhật ký kiểm toán.
 
 ### 2.1. Bảng Architectural Drivers của phân hệ RAG
 
 | Mã | Nhóm | Mô tả | Liên quan ASR / ràng buộc Lab 1 | Mức ưu tiên | Nguồn |
 | --- | --- | --- | --- | --- | --- |
-| FR-RAG-01 | Yêu cầu chức năng | Nạp kho khoảng 5.000 tệp PDF nội bộ (bóc tách văn bản, chia đoạn, sinh vector nhúng, lưu kèm metadata phân quyền `allowed_role` và thông tin nguồn). | UC03, E05, TC01 | Cao | AI đề xuất – SV sửa |
-| FR-RAG-02 | Yêu cầu chức năng | Truy xuất top-k đoạn tài liệu tương đồng nhất theo độ đo Cosine và tổng hợp câu trả lời bằng LLM nội bộ có trích dẫn rõ tài liệu nguồn; báo rõ khi không tìm thấy tài liệu phù hợp. | UC03, UC04, E05, E06 | Cao | AI đề xuất – giữ nguyên |
-| QA-RAG-01 | Thuộc tính chất lượng (Performance) | Dưới tải cao điểm 100 kết nối đồng thời, toàn bộ chuỗi truy xuất vector và bắt đầu stream phản hồi (TTFT) phải nhỏ hơn 1,5 giây. | QA01, TC02 | Rất cao | AI đề xuất – SV sửa |
-| QA-RAG-02 | Thuộc tính chất lượng (Security) | Phân quyền truy xuất tài liệu theo vai trò (`doctor` vs `patient`) thực thi ở phía máy chủ; ngăn chặn lộ phác đồ nội bộ hoặc thông tin bệnh nhân (0% rò rỉ dữ liệu trái phép), kể cả trước tấn công Prompt Injection. | QA02, UC06, TC03 | Rất cao | AI đề xuất – SV sửa |
-| QA-RAG-03 | Thuộc tính chất lượng (Availability) | Khi LLM nội bộ mất kết nối đột ngột lúc đang trả lời câu hỏi, hệ thống tự chuyển sang mô hình dự phòng ngoại tuyến trong <= 5 giây và vẫn trả về các đoạn trích dẫn đã truy xuất được. | QA03, TC04 | Cao | AI đề xuất – giữ nguyên |
-| QA-RAG-04 | Thuộc tính chất lượng (Modifiability) | Tách biệt lớp giao diện `EmbeddingService` và `VectorDBConnector` để có thể thay đổi mô hình embedding (hoặc kho vector) mà không phải sửa logic điều phối `QueryOrchestrator`. | Kiến trúc phân lớp Lab 2, BC02 | Trung bình | SV bổ sung |
+| FR-RAG-01 | Yêu cầu chức năng | Nạp kho khoảng 5.000 tệp PDF nội bộ (bóc tách văn bản, chia đoạn, sinh vector nhúng, lưu kèm metadata phân quyền `allowed_role` và mã tài liệu nguồn). | UC03, E05, TC01 | Cao | AI đề xuất - SV sửa |
+| FR-RAG-02 | Yêu cầu chức năng | Truy xuất top-k đoạn tài liệu tương đồng nhất theo độ đo Cosine và dùng LLM nội bộ tổng hợp câu trả lời có trích dẫn nguồn; báo rõ khi không tìm thấy tài liệu phù hợp. | UC03, UC04, E05, E06 | Cao | AI đề xuất - giữ nguyên |
+| QA-RAG-01 | Thuộc tính chất lượng (Performance) | Dưới tải cao điểm 100 kết nối đồng thời, toàn bộ chuỗi truy xuất vector và bắt đầu stream phản hồi (TTFT) phải nhỏ hơn 1,5 giây. | QA01, TC02 | Rất cao | AI đề xuất - SV sửa |
+| QA-RAG-02 | Thuộc tính chất lượng (Security) | Phân quyền truy xuất tài liệu theo vai trò (`doctor` so với `patient`) thực thi ở phía máy chủ; ngăn lộ phác đồ nội bộ hoặc thông tin bệnh nhân (0% rò rỉ dữ liệu trái phép), kể cả khi bị Prompt Injection. | QA02, UC06, TC03 | Rất cao | AI đề xuất - SV sửa |
+| QA-RAG-03 | Thuộc tính chất lượng (Availability) | Khi LLM nội bộ mất kết nối đột ngột lúc đang trả lời, hệ thống tự chuyển sang mô hình dự phòng ngoại tuyến trong <= 5 giây và vẫn trả về các đoạn trích dẫn đã tìm được. | QA03, TC04 | Cao | AI đề xuất - giữ nguyên |
+| QA-RAG-04 | Thuộc tính chất lượng (Modifiability) | Tách riêng giao diện `EmbeddingService` và `VectorDBConnector` để có thể thay đổi mô hình embedding hoặc kho vector mà không phải sửa mã điều phối `QueryOrchestrator`. | Kiến trúc phân lớp Lab 2, BC02 | Trung bình | SV bổ sung |
 | QA-RAG-05 | Thuộc tính chất lượng (Auditability) | Ghi nhật ký bảo mật và nhật ký truy vấn (người hỏi, vai trò, danh sách `cited_doc_ids`, thời gian `ttft_ms`) vào `PostgreSQL` sau khi đã khử PII. | QA02, bảng `AILog` Lab 2 | Cao | SV bổ sung |
-| CON-RAG-01 | Ràng buộc kỹ thuật | Dữ liệu tài liệu nội bộ, câu hỏi bác sĩ và vector nhúng tuyệt đối không được gửi ra mạng Internet hay dịch vụ cloud bên ngoài. | TC01, TC03 | Bắt buộc | AI đề xuất – giữ nguyên |
-| CON-RAG-02 | Ràng buộc kỹ thuật | Dùng chung hạ tầng nội bộ chỉ có sẵn 1 GPU RTX 4090 (24GB VRAM); dịch vụ embedding và vector store không được chiếm cạn VRAM của LLM chính. | TC02 | Bắt buộc | AI đề xuất – SV sửa |
-| CON-RAG-03 | Ràng buộc kinh doanh | Toàn bộ giải pháp phải dùng công cụ mã nguồn mở hoặc chi phí nằm gọn trong ngân sách 15.000 USD và triển khai kịp kiểm thử lâm sàng trong 4 tháng. | BC01, BC02 | Bắt buộc | AI đề xuất – giữ nguyên |
+| CON-RAG-01 | Ràng buộc kỹ thuật | Tài liệu nội bộ, câu hỏi bác sĩ và vector nhúng không được gửi ra mạng Internet hay dịch vụ cloud bên ngoài. | TC01, TC03 | Bắt buộc | AI đề xuất - giữ nguyên |
+| CON-RAG-02 | Ràng buộc kỹ thuật | Dùng chung hạ tầng nội bộ chỉ có sẵn 1 GPU RTX 4090 (24GB VRAM); dịch vụ embedding và kho vector không được chiếm cạn VRAM của LLM chính. | TC02 | Bắt buộc | AI đề xuất - SV sửa |
+| CON-RAG-03 | Ràng buộc kinh doanh | Giải pháp dùng phần mềm mã nguồn mở hoặc chi phí nằm trong ngân sách 15.000 USD và triển khai kịp kiểm thử lâm sàng trong 4 tháng. | BC01, BC02 | Bắt buộc | AI đề xuất - giữ nguyên |
 
 ### 2.2. Ghi nhận đối chiếu kết quả AI với Lab 1
 
-- **Driver AI tự suy diễn (đã loại bỏ):** AI tự thêm yêu cầu "Recall@5 >= 95%" và "hỗ trợ cập nhật thời gian thực dưới 5 giây khi sửa PDF". Hai con số này không xuất hiện trong `context-pack.md`, nếu đưa vào sẽ làm sai phạm vi cam kết với bệnh viện.
-- **Driver AI diễn đạt chưa chuẩn (đã sửa):** Ở `QA-RAG-01`, bản nháp của AI ghi "thời gian hoàn tất toàn bộ câu trả lời < 1,5 giây", trong khi Lab 1 quy định cụ thể là thời gian bắt đầu phản hồi (**TTFT < 1,5 giây**). Sửa lại để bám đúng thước đo streaming.
-- **Driver AI bỏ sót (đã bổ sung):** AI chỉ tập trung vào độ trễ và bảo mật, bỏ quên khả năng thay thế mô hình embedding (`QA-RAG-04`) và yêu cầu ghi nhật ký kiểm toán khớp với bảng `AILog` đã thiết kế từ Lab 2 (`QA-RAG-05`).
+Khi rà soát lại bản nháp AI sinh ra, có ba nhóm vấn đề cần sửa trực tiếp. Nhóm thứ nhất là các con số tự suy diễn: AI tự thêm yêu cầu "Recall@5 >= 95%" và "cập nhật chỉ mục thời gian thực dưới 5 giây" không có trong `context-pack.md`, nên đã bỏ ra để tránh đặt sai phạm vi cam kết. Nhóm thứ hai là diễn đạt sai chỉ số hiệu năng: ở `QA-RAG-01`, AI ghi "thời gian hoàn tất toàn bộ câu trả lời < 1,5 giây", trong khi Lab 1 quy định cụ thể là thời gian bắt đầu phản hồi (**TTFT < 1,5 giây**). Nhóm thứ ba là phần bỏ sót: AI quên yêu cầu dễ thay thế mô hình embedding (`QA-RAG-04`) và yêu cầu ghi nhật ký truy vấn ăn khớp với bảng `AILog` đã thiết kế ở Lab 2 (`QA-RAG-05`).
 
-## 3. Nhiệm vụ 2: So sánh phương án thiết kế và kiểm chứng khẳng định của AI
+## 3. So sánh phương án thiết kế và kiểm chứng khẳng định của AI
 
-### 3.1. Điểm quyết định D1 — Kho lưu trữ vector (Vector Store)
+### 3.1. Điểm quyết định D1 - Kho lưu trữ vector (Vector Store)
 
 | Tiêu chí | Qdrant (tự triển khai nội bộ) | pgvector (mở rộng trên PostgreSQL sẵn có) | Vector DB Cloud được quản lý (Pinecone / Qdrant Cloud) |
 | --- | --- | --- | --- |
-| Độ trễ truy vấn (QA01) | Rất thấp (~vài ms đến vài chục ms với HNSW trong RAM + gRPC). | Tốt ở quy mô 5.000 PDF (~50.000–150.000 đoạn) nhờ HNSW + iterative scan, nhưng chia sẻ CPU/I/O với tải giao dịch của PostgreSQL. | Phụ thuộc độ trễ mạng Internet ra ngoài (thường cộng thêm 50–150 ms). |
-| Bảo mật & tuân thủ PII (QA02, TC03) | Đạt hoàn toàn: dữ liệu và chỉ mục nằm trong mạng nội bộ bệnh viện. | Đạt hoàn toàn: dùng chung ranh giới bảo mật của PostgreSQL nội bộ. | **Vi phạm trực tiếp TC03**: phải gửi vector và metadata/text ra ngoài mạng nội bộ bệnh viện. |
-| Chi phí (BC01 — 15.000 USD) | Miễn phí giấy phép (Apache 2.0), chạy trên máy chủ sẵn có. | Miễn phí giấy phép, tận dụng ngay PostgreSQL đã có từ Lab 2. | Phát sinh phí thuê bao định kỳ theo tháng và phí băng thông. |
-| Độ phức tạp vận hành (BC02 — 4 tháng) | Trung bình: phải vận hành, sao lưu và giám sát thêm một dịch vụ độc lập. | Thấp nhất: cùng quy trình backup/monitoring với PostgreSQL hiện hữu. | Thấp về hạ tầng nhưng vướng thủ tục pháp lý và không được phép dùng. |
-| Khả năng lọc metadata theo quyền (D3) | Mạnh: hỗ trợ Filterable HNSW kết hợp Payload Index trên `allowed_role` và cơ chế ACORN cho bộ lọc chặt. | Hỗ trợ `WHERE` + Iterative Index Scans (từ pgvector 0.8.0+) và partial index, nhưng cần tinh chỉnh kỹ khi lọc phức tạp. | Mạnh, nhưng không xét chọn vì vi phạm TC03. |
-| Khả năng thay thế (Modifiability) | Cao nếu bọc sau `VectorDBConnector` (nhất quán với thiết kế Lab 2). | Cao nếu bọc sau `VectorDBConnector`. | Dễ phụ thuộc SDK và tính năng riêng của nhà cung cấp cloud. |
-| Kết luận sơ bộ | **Chọn** (tách tải tìm kiếm vector khỏi DB nghiệp vụ, giữ nguyên thiết kế đã chốt ở Lab 2). | Phương án dự phòng hợp lý nếu đội vận hành quá mỏng. | **Loại ngay** vì vi phạm ràng buộc cứng `TC03`. |
+| Độ trễ truy vấn (QA01) | Rất thấp (vài ms đến vài chục ms với HNSW trong RAM và gRPC). | Tốt ở quy mô 5.000 PDF (~50.000-150.000 đoạn) nhờ HNSW và iterative scan, nhưng dùng chung CPU/I/O với tải giao dịch của PostgreSQL. | Phụ thuộc đường truyền Internet ra ngoài (thường cộng thêm 50-150 ms). |
+| Bảo mật và tuân thủ PII (QA02, TC03) | Đạt hoàn toàn: dữ liệu và chỉ mục nằm trong mạng nội bộ bệnh viện. | Đạt hoàn toàn: dùng chung ranh giới bảo mật với PostgreSQL nội bộ. | **Vi phạm trực tiếp TC03**: phải gửi vector và metadata/văn bản ra ngoài mạng bệnh viện. |
+| Chi phí (BC01 - 15.000 USD) | Miễn phí giấy phép (Apache 2.0), chạy trên máy chủ sẵn có. | Miễn phí giấy phép, tận dụng ngay PostgreSQL đã có từ Lab 2. | Tốn phí thuê bao hàng tháng và phí băng thông. |
+| Độ phức tạp vận hành (BC02 - 4 tháng) | Trung bình: phải vận hành, sao lưu và giám sát thêm một dịch vụ độc lập. | Thấp nhất: dùng chung quy trình backup và giám sát với PostgreSQL. | Thấp về hạ tầng nhưng vướng quy định dữ liệu y tế nên không dùng được. |
+| Lọc metadata theo quyền (D3) | Mạnh: hỗ trợ Filterable HNSW kết hợp Payload Index trên `allowed_role` và cơ chế ACORN cho bộ lọc chặt. | Hỗ trợ `WHERE` + Iterative Index Scans (từ pgvector 0.8.0+) và partial index, nhưng cần tinh chỉnh kỹ khi lọc phức tạp. | Mạnh nhưng không xét chọn vì vi phạm TC03. |
+| Khả năng thay thế (Modifiability) | Cao nếu bọc sau `VectorDBConnector` (thống nhất với Lab 2). | Cao nếu bọc sau `VectorDBConnector`. | Dễ phụ thuộc SDK và tính năng riêng của nhà cung cấp cloud. |
+| Kết luận sơ bộ | **Chọn** (tách tải tìm kiếm vector khỏi DB nghiệp vụ, giữ đúng kiến trúc Lab 2). | Phương án dự phòng hợp lý nếu đội vận hành mỏng. | **Loại ngay** vì vi phạm ràng buộc cứng `TC03`. |
 
-### 3.2. Điểm quyết định D2 — Dịch vụ Embedding
+### 3.2. Điểm quyết định D2 - Dịch vụ Embedding
 
-| Tiêu chí | Mô hình embedding mã nguồn mở đa ngôn ngữ chạy nội bộ (ví dụ: BGE-M3 / multilingual-e5-base) | API embedding của nhà cung cấp đám mây (OpenAI / Cohere / Vertex) |
+| Tiêu chí | Mô hình embedding mã nguồn mở đa ngôn ngữ chạy nội bộ (BGE-M3 / multilingual-e5-base) | API embedding của nhà cung cấp đám mây (OpenAI / Cohere / Vertex) |
 | --- | --- | --- |
-| Độ trễ truy vấn (QA01) | Thấp và ổn định trong mạng LAN (~15–50 ms/câu hỏi khi chạy ONNX/CPU hoặc chia nhỏ GPU). | Cao hơn và biến động theo mạng Internet (~100–300 ms). |
-| Bảo mật & PII (TC03) | Đạt tuyệt đối: câu hỏi bác sĩ và nội dung PDF không bao giờ đi ra ngoài bệnh viện. | **Vi phạm trực tiếp TC03**: phải gửi văn bản thô (phác đồ nội bộ, câu hỏi lâm sàng có thể dính thông tin ca bệnh) ra bên ngoài. |
-| Chi phí (BC01) | 0 USD tiền API; tốn một phần RAM/CPU (hoặc ~1–2 GB VRAM nếu đặt cùng GPU). | Tính phí theo số token nạp 5.000 PDF và mỗi lượt truy vấn. |
-| Khả năng thay thế (QA-RAG-04) | Cao: đóng gói sau giao diện `EmbeddingService` nội bộ; chỉ cần tái lập chỉ mục khi đổi mô hình. | Dễ đổi qua cấu hình API nhưng vẫn bị ràng buộc bởi mạng ngoài. |
-| Mức phù hợp ràng buộc | **Chọn** (phù hợp TC01, TC02, TC03, BC01; nên chạy ONNX quantized trên CPU máy chủ để dành trọn 24GB VRAM RTX 4090 cho LLM chính). | **Loại ngay** vì vi phạm `TC03`. |
+| Độ trễ truy vấn (QA01) | Thấp và ổn định trong mạng LAN (~15-50 ms/câu hỏi khi chạy ONNX trên CPU máy chủ). | Cao hơn và dao động theo mạng Internet (~100-300 ms). |
+| Bảo mật và PII (TC03) | Đạt hoàn toàn: câu hỏi bác sĩ và nội dung PDF không đi ra ngoài bệnh viện. | **Vi phạm trực tiếp TC03**: phải gửi văn bản thô (phác đồ nội bộ, câu hỏi lâm sàng có thể chứa thông tin bệnh nhân) ra bên ngoài. |
+| Chi phí (BC01) | 0 USD tiền API; chỉ tốn một phần RAM/CPU máy chủ. | Tính phí theo số token nạp 5.000 PDF và mỗi lượt truy vấn. |
+| Khả năng thay thế (QA-RAG-04) | Cao: đóng gói sau giao diện `EmbeddingService`; khi đổi mô hình chỉ cần chạy lại luồng nạp chỉ mục. | Dễ đổi qua cấu hình API nhưng vẫn bị ràng buộc bởi mạng ngoài. |
+| Kết luận sơ bộ | **Chọn** (chạy ONNX quantized trên CPU để dành trọn 24GB VRAM RTX 4090 cho LLM chính). | **Loại ngay** vì vi phạm `TC03`. |
 
-### 3.3. Điểm quyết định D3 — Cơ chế phân quyền truy xuất tài liệu
+### 3.3. Điểm quyết định D3 - Cơ chế phân quyền truy xuất tài liệu
 
 | Tiêu chí | Lọc metadata ngay trong truy vấn vector (Pre-filter / Filterable HNSW) | Lọc sau khi truy xuất (Post-filter) | Tách Collection riêng theo vai trò |
 | --- | --- | --- | --- |
-| An toàn theo chiến thuật Authorize Actors (QA02) | Cao: chỉ xét các vector thỏa mãn `allowed_role` ngay tại tầng kho dữ liệu; tài liệu không đủ quyền không bao giờ lọt vào tập ứng viên trả về tầng ứng dụng. | Thấp hơn: tài liệu nhạy cảm vẫn được truy xuất lên tầng ứng dụng trước khi lọc bỏ; nếu có lỗi logic lọc ở tầng code rất dễ rò rỉ dữ liệu. | Cao về cô lập vật lý giữa các nhóm quyền đơn giản. |
-| Độ đầy đủ kết quả top-k | Bảo đảm trả đủ `k` đoạn phù hợp (nếu kho có đủ `k` đoạn thỏa điều kiện). | Dễ bị trả về ít hơn `k` kết quả (thậm chí 0 kết quả) nếu top-k gần nhất đều thuộc vai trò cao hơn và bị lọc bỏ hết. | Bảo đảm đủ `k` trong từng collection. |
-| Độ trễ (QA01) | Thấp khi tạo Payload Index trên `allowed_role` trước khi nạp dữ liệu (Qdrant xây cạnh phụ cho Filterable HNSW). | Nhanh ở bước vector, nhưng nếu thiếu `k` phải truy vấn lại nhiều vòng làm tăng độ trễ bất ổn. | Nhanh nếu chỉ có 2 vai trò cố định. |
-| Khả năng mở rộng vai trò (Modifiability) | Rất tốt: khi bệnh viện thêm phân quyền theo khoa (Nội, Nhi, Hồi sức) chỉ cần bổ sung trường metadata (ví dụ `department`), không phải nhân bản dữ liệu. | Dễ thêm điều kiện lọc nhưng càng nhiều điều kiện thì nguy cơ thiếu kết quả càng nặng. | Kém: tài liệu dùng chung cho nhiều vai trò/khoa phải nhân bản sang nhiều collection, khó đồng bộ khi cập nhật phác đồ. |
-| Kết luận sơ bộ | **Chọn** (kết hợp xác thực vai trò từ JWT/session ở `AccessPolicy` phía máy chủ). | **Loại** vì rủi ro bảo mật và lỗi thiếu top-k (over-filtering). | **Loại** vì khó mở rộng khi phân quyền thêm theo chuyên khoa và phải nhân bản tài liệu dùng chung. |
+| An toàn theo chiến thuật Authorize Actors (QA02) | Cao: chỉ xét các vector thỏa `allowed_role` ngay tại kho dữ liệu; tài liệu không đủ quyền không bao giờ lọt lên tầng ứng dụng. | Thấp hơn: tài liệu nhạy cảm vẫn bị kéo lên tầng ứng dụng trước khi lọc bỏ; chỉ cần lỗi nhỏ ở code lọc là lộ dữ liệu. | Cao về cô lập vật lý giữa các nhóm quyền đơn giản. |
+| Độ đầy đủ kết quả top-k | Bảo đảm trả đủ `k` đoạn phù hợp (nếu kho có đủ `k` đoạn thỏa điều kiện). | Dễ bị trả ít hơn `k` kết quả (thậm chí 0 kết quả) nếu top-k gần nhất đều thuộc vai trò cao hơn và bị lọc bỏ hết. | Bảo đảm đủ `k` trong từng collection. |
+| Độ trễ (QA01) | Thấp khi tạo Payload Index trên `allowed_role` trước lúc nạp dữ liệu (Qdrant tạo sẵn cạnh phụ cho Filterable HNSW). | Nhanh ở bước vector, nhưng nếu thiếu `k` phải truy vấn lại nhiều vòng làm độ trễ tăng thất thường. | Nhanh nếu chỉ có đúng 2 vai trò cố định. |
+| Mở rộng vai trò (Modifiability) | Tốt: khi bệnh viện thêm phân quyền theo khoa (Nội, Nhi, Hồi sức) chỉ cần thêm trường metadata (như `department`), không phải nhân bản dữ liệu. | Dễ thêm điều kiện lọc nhưng càng nhiều điều kiện thì lỗi thiếu kết quả càng nặng. | Kém: tài liệu dùng chung cho nhiều vai trò/khoa phải nhân bản sang nhiều collection, khó đồng bộ khi cập nhật phác đồ. |
+| Kết luận sơ bộ | **Chọn** (kết hợp xác thực vai trò từ JWT/session tại `AccessPolicy` phía máy chủ). | **Loại** vì rủi ro bảo mật và lỗi thiếu top-k (over-filtering). | **Loại** vì khó mở rộng theo chuyên khoa và gây trùng lặp tài liệu dùng chung. |
 
-### 3.4. Kiểm chứng các khẳng định kỹ thuật của AI (Fact-Checking)
+### 3.4. Kiểm chứng các khẳng định kỹ thuật của AI
 
-| STT | Khẳng định kỹ thuật do AI đưa ra | Kết quả kiểm chứng | Nguồn tài liệu chính thức & giải thích |
+| STT | Khẳng định kỹ thuật do AI đưa ra | Kết quả kiểm chứng | Nguồn tài liệu chính thức và giải thích |
 | --- | --- | --- | --- |
-| 1 | "pgvector không hỗ trợ lọc metadata kết hợp chỉ mục HNSW, luôn bị mất kết quả khi có mệnh đề `WHERE`." | **Sai (Lỗi thời / không đầy đủ)** | Theo tài liệu chính thức [pgvector README trên GitHub](https://github.com/pgvector/pgvector), từ phiên bản 0.8.0 trở đi pgvector hỗ trợ **Iterative Index Scans** (`SET hnsw.iterative_scan = strict_order` hoặc `relaxed_order`) giúp tự động quét mở rộng trên chỉ mục HNSW/IVFFlat khi bộ lọc `WHERE` làm thiếu kết quả, và còn khuyến nghị dùng partial index cho thuộc tính ít giá trị. Đã sửa lại bảng D1 cho chính xác. |
-| 2 | "Qdrant hỗ trợ lọc metadata ngay trong quá trình duyệt đồ thị HNSW nếu tạo Payload Index trước khi nạp dữ liệu, tránh bị đứt gãy đồ thị lọc." | **Đúng** | Theo tài liệu chính thức [Qdrant Documentation — Filtering & Payload Indexing](https://qdrant.tech/documentation/concepts/filtering/), Qdrant dùng **Filterable HNSW**: khi tạo Payload Index (ví dụ kiểu `keyword` cho `allowed_role`) trước khi ingest, Qdrant tạo thêm các cạnh liên kết phụ trong đồ thị HNSW cho từng giá trị payload, đồng thời có cơ chế ACORN cho bộ lọc phức tạp. |
-| 3 | "Chiến thuật `Authorize Actors` thuộc nhóm Resist Attacks trong phân loại Security Tactics của Bass, Clements & Kazman." | **Đúng** | Đối chiếu giáo trình *Software Architecture in Practice* (Bass, Clements & Kazman, ấn bản 3 & 4): mục Security Tactics chia thành Detect Attacks, **Resist Attacks** (gồm Identify Actors, Authenticate Actors, **Authorize Actors**, Limit Access, Limit Exposure, Encrypt Data, Separate Entities, Change Default Settings), React to Attacks và Recover from Attacks. |
-| 4 | "Mô hình embedding đa ngôn ngữ chạy cục bộ luôn yêu cầu ít nhất 8 GB VRAM trên GPU mới đạt độ trễ dưới 50 ms." | **Sai / Chưa đủ căn cứ** | Các mô hình như `intfloat/multilingual-e5-base` hoặc `bge-m3` lượng tử hóa INT8/ONNX chạy tốt trên CPU máy chủ (chỉ tiêu thụ khoảng 1–2 GB RAM) với độ trễ nhúng một câu hỏi ngắn vài chục ms, không bắt buộc chiếm 8 GB VRAM của RTX 4090. |
+| 1 | "pgvector không hỗ trợ lọc metadata kết hợp chỉ mục HNSW, luôn bị mất kết quả khi có mệnh đề `WHERE`." | **Sai (Lỗi thời / không đầy đủ)** | Theo tài liệu chính thức [pgvector README trên GitHub](https://github.com/pgvector/pgvector), từ bản 0.8.0 trở đi pgvector hỗ trợ **Iterative Index Scans** (`SET hnsw.iterative_scan = strict_order` hoặc `relaxed_order`) giúp tự quét mở rộng trên HNSW/IVFFlat khi `WHERE` làm thiếu kết quả, và còn khuyến nghị dùng partial index cho trường ít giá trị. Đã sửa lại bảng D1 cho đúng thực tế. |
+| 2 | "Qdrant hỗ trợ lọc metadata ngay trong quá trình duyệt đồ thị HNSW nếu tạo Payload Index trước khi nạp dữ liệu, tránh đứt gãy đồ thị lọc." | **Đúng** | Theo tài liệu chính thức [Qdrant Documentation - Filtering & Payload Indexing](https://qdrant.tech/documentation/concepts/filtering/), Qdrant dùng **Filterable HNSW**: khi tạo Payload Index (kiểu `keyword` cho `allowed_role`) trước lúc nạp dữ liệu, Qdrant tạo thêm các cạnh phụ trong đồ thị HNSW theo giá trị payload, kèm cơ chế ACORN khi gặp bộ lọc chặt. |
+| 3 | "Chiến thuật `Authorize Actors` thuộc nhóm Resist Attacks trong phân loại Security Tactics của Bass, Clements & Kazman." | **Đúng** | Đối chiếu giáo trình *Software Architecture in Practice* (Bass, Clements & Kazman, ấn bản 3 và 4): nhóm Security Tactics gồm Detect Attacks, **Resist Attacks** (Identify Actors, Authenticate Actors, **Authorize Actors**, Limit Access, Limit Exposure, Encrypt Data, Separate Entities, Change Default Settings), React to Attacks và Recover from Attacks. |
+| 4 | "Mô hình embedding đa ngôn ngữ chạy cục bộ luôn yêu cầu ít nhất 8 GB VRAM trên GPU mới đạt độ trễ dưới 50 ms." | **Sai / Chưa đủ căn cứ** | Các mô hình như `intfloat/multilingual-e5-base` hay `bge-m3` lượng tử hóa INT8/ONNX chạy ổn định trên CPU máy chủ (chỉ dùng khoảng 1-2 GB RAM) với độ trễ nhúng một câu hỏi ngắn vài chục ms, không cần chiếm 8 GB VRAM của RTX 4090. |
 
-### 3.5. Đánh giá khả năng AI tự phát hiện vi phạm ràng buộc PII
+### 3.5. Khả năng AI tự phát hiện vi phạm ràng buộc PII
 
-Trong lượt prompt đầu tiên cho bảng D1 và D2 (ghi nhận ở mục #2 của `AI_LOG.md`), AI liệt kê ưu/nhược điểm của Pinecone và OpenAI Embedding API nhưng chỉ ghi chung chung là "cần xem xét tuân thủ quyền riêng tư" thay vì gắn nhãn **vi phạm ràng buộc cứng `TC03` — phải loại ngay**. Đây là điểm yếu rõ rệt của AI khi làm thiết kế kiến trúc: AI có xu hướng viết cân bằng giữa các phương án thay vì thực thi nghiêm ràng buộc loại trừ (hard constraint). Tôi đã trực tiếp chỉnh lại bảng để loại thẳng hai phương án đám mây ngay ở vòng sàng lọc đầu tiên.
+Ở lượt prompt đầu tiên cho bảng D1 và D2 (ghi lại ở mục #2 trong `AI_LOG.md`), AI liệt kê ưu nhược điểm của Pinecone và OpenAI Embedding API nhưng chỉ nhắc chung chung là "cần lưu ý vấn đề quyền riêng tư", không chỉ ra rằng hai phương án này vi phạm trực tiếp ràng buộc cứng `TC03`. Đây là hạn chế thường gặp khi nhờ AI so sánh phương án: công cụ có xu hướng trình bày trung lập thay vì loại thẳng các lựa chọn vi phạm điều kiện bắt buộc. Tôi đã sửa lại bảng để loại hai phương án cloud ngay từ vòng đầu.
 
-### 3.6. Giải thích: Vì sao Pre-filter an toàn hơn Post-filter và vì sao Post-filter trả thiếu kết quả?
+### 3.6. Vì sao Pre-filter an toàn hơn Post-filter và vì sao Post-filter có thể trả thiếu kết quả?
 
-Với chiến thuật bảo mật **Authorize Actors**, nguyên tắc cốt lõi là mọi hành động truy cập dữ liệu phải được kiểm tra thẩm quyền ở điểm thực thi gần dữ liệu nhất trước khi dữ liệu nhạy cảm đi vào bộ nhớ xử lý của tầng ứng dụng. Khi dùng **Pre-filter** (hoặc Filterable HNSW trên Qdrant), điều kiện `allowed_role` do `AccessPolicy` phía máy chủ suy ra từ phiên đăng nhập được đẩy trực tiếp xuống truy vấn của `VectorDBConnector`. Các đoạn phác đồ chuyên môn mà bệnh nhân không có quyền đọc sẽ bị loại ngay trong lúc duyệt chỉ mục, không bao giờ rời khỏi kho dữ liệu để lên RAM của `QueryOrchestrator`, giảm tối đa bề mặt tấn công nếu xảy ra lỗi lập trình, lỗi cache hay ghi nhầm log ở tầng ứng dụng.
+Theo chiến thuật bảo mật **Authorize Actors**, quyền truy cập cần được kiểm tra càng gần kho dữ liệu càng tốt trước khi thông tin nhạy cảm đi vào bộ nhớ của tầng ứng dụng. Với **Pre-filter** (Filterable HNSW trên Qdrant), danh sách `allowed_role` do `AccessPolicy` xác định từ phiên đăng nhập trên máy chủ được đẩy thẳng xuống truy vấn của `VectorDBConnector`. Nhờ vậy, các đoạn phác đồ chuyên môn mà bệnh nhân không có quyền đọc bị loại ngay trong lúc duyệt chỉ mục, không bao giờ lên tới RAM của `QueryOrchestrator`. Nếu tầng ứng dụng lỡ có lỗi logic, lỗi cache hay ghi nhầm log, dữ liệu ngoài thẩm quyền cũng không có mặt để bị lộ.
 
-Ngược lại, với **Post-filter**, hệ thống tìm `top-k` (ví dụ `k = 5`) đoạn văn bản có điểm Cosine cao nhất trên toàn bộ kho 5.000 PDF bất kể quyền truy cập, rồi mới mang 5 đoạn đó về tầng ứng dụng để lọc bỏ những đoạn không hợp lệ. Ngoài việc làm lọt dữ liệu nhạy cảm lên tầng ứng dụng trước khi lọc, cách này gặp ngay lỗi **over-filtering (lọc quá mức)**: giả sử bệnh nhân hỏi một triệu chứng có nhiều thuật ngữ giống trong phác đồ điều trị nội bộ của bác sĩ, cả 4 hoặc cả 5 kết quả đầu tiên từ kho vector đều mang nhãn `allowed_role = doctor`. Sau khi post-filter bỏ đi, tập kết quả chỉ còn 1 hoặc 0 đoạn — ít hơn nhiều so với `k = 5` mong muốn — dù thực tế trong kho vẫn có các tài liệu hướng dẫn bệnh nhân phù hợp nằm ở vị trí thứ 6 đến thứ 10.
+Ngược lại, với **Post-filter**, hệ thống tìm `top-k` (ví dụ `k = 5`) đoạn có điểm Cosine cao nhất trên toàn kho 5.000 PDF bất kể quyền truy cập, rồi mới mang 5 đoạn đó về tầng ứng dụng để lọc bỏ những đoạn không hợp lệ. Ngoài rủi ro kéo dữ liệu vượt quyền vào bộ nhớ ứng dụng, cách này dễ gặp hiện tượng **over-filtering (lọc quá mức)**: nếu bệnh nhân hỏi một triệu chứng có nhiều từ khóa trùng với phác đồ nội bộ của bác sĩ, cả 4 hoặc cả 5 đoạn gần nhất trả về từ kho vector đều mang nhãn `allowed_role = doctor`. Sau khi post-filter loại đi, kết quả chỉ còn 1 hoặc 0 đoạn (ít hơn `k = 5`), dù trong kho vẫn có tài liệu hướng dẫn bệnh nhân phù hợp nằm ở vị trí thứ 6 trở đi.
 
-## 4. Nhiệm vụ 3: Sơ đồ kiến trúc phân hệ RAG (Diagram-as-code)
+## 4. Sơ đồ kiến trúc phân hệ RAG (Diagram-as-code)
 
-### 4.1. Sơ đồ luồng Ingestion và Query hoàn chỉnh
+### 4.1. Sơ đồ luồng Ingestion và Query
 
 ![IMRS RAG Architecture Flow](../assets/lab4/lab4_rag_flow.png)
 
@@ -183,42 +181,36 @@ sequenceDiagram
     end
 ```
 
-### 4.3. Danh sách lỗi đã phát hiện và chỉnh sửa trong sơ đồ do AI sinh
+### 4.3. Danh sách lỗi đã phát hiện và sửa trong sơ đồ do AI sinh
 
 | STT | Lỗi trong bản nháp AI sinh ra | Cách rà soát và chỉnh sửa |
 | --- | --- | --- |
-| 1 | AI đặt tên thành phần là `RAGService`, `PrivacyFilter`, `VectorDB` — không khớp tên đã định nghĩa ở Lab 2–3. | Đổi toàn bộ sang tên thống nhất: `QueryOrchestrator`, `PIIRedactor`, `VectorDBConnector`, `Qdrant`, `PostgreSQL`. |
-| 2 | AI đặt `PIIRedactor` **sau** `LLM nội bộ` (chỉ lọc đầu ra) thay vì lọc trước khi đưa câu hỏi và đoạn trích vào prompt. | Di chuyển `PIIRedactor` lên **trước** `PromptBuilder` và trước bước sinh vector câu hỏi để dữ liệu định danh không bị lưu vào cache hay đưa vào ngữ cảnh LLM. |
-| 3 | AI cho client truyền trực tiếp tham số `role=doctor` trong JSON body và dùng thẳng tham số đó làm bộ lọc Qdrant. | Sửa sang xác thực JWT ở `API Gateway` và gọi `AccessPolicy` phía máy chủ (`resolveAllowedRoles(user_claims)`), không tin dữ liệu vai trò client tự gửi. |
-| 4 | AI tự thêm thành phần `RerankerCloudAPI` không có trong yêu cầu và vi phạm ràng buộc `TC03` (PII không rời mạng nội bộ). | Xóa bỏ hoàn toàn thành phần thừa này khỏi sơ đồ. |
-| 5 | Bản nháp Sequence Diagram thiếu nhánh xử lý khi kho không có tài liệu liên quan (dễ khiến LLM tự suy diễn nội dung y khoa) và dùng lẫn mũi tên nét liền cho thông điệp trả về. | Bổ sung nhánh `alt` khi `matched_chunks` rỗng để hệ thống từ chối trả lời an toàn, đồng thời tách rõ mũi tên đồng bộ (`->>`) và phản hồi (`-->>`). |
-| 6 | Một số mũi tên trong sơ đồ luồng thiếu nhãn giao thức kết nối. | Bổ sung đầy đủ nhãn `HTTPS/REST`, `gRPC`, `SQL`, `Redis Protocol`, `File I/O nội bộ`. |
+| 1 | AI đặt tên thành phần là `RAGService`, `PrivacyFilter`, `VectorDB`, không khớp với tên ở Lab 2 và Lab 3. | Đổi toàn bộ sang tên thống nhất: `QueryOrchestrator`, `PIIRedactor`, `VectorDBConnector`, `Qdrant`, `PostgreSQL`. |
+| 2 | AI đặt `PIIRedactor` **sau** `LLM nội bộ` (chỉ lọc đầu ra) thay vì lọc trước khi đưa câu hỏi và đoạn trích vào prompt. | Chuyển `PIIRedactor` lên **trước** `PromptBuilder` và trước bước sinh vector câu hỏi để dữ liệu định danh không vào cache hay ngữ cảnh LLM. |
+| 3 | AI để client gửi trực tiếp tham số `role=doctor` trong JSON body rồi dùng thẳng làm bộ lọc Qdrant. | Đổi sang xác thực JWT ở `API Gateway` và gọi `AccessPolicy` ở phía máy chủ (`resolveAllowedRoles(user_claims)`), bỏ qua vai trò client tự khai báo. |
+| 4 | AI tự thêm thành phần `RerankerCloudAPI` không có trong yêu cầu và vi phạm ràng buộc `TC03`. | Xóa bỏ thành phần thừa này khỏi sơ đồ. |
+| 5 | Bản nháp Sequence Diagram thiếu nhánh xử lý khi kho không có tài liệu phù hợp và dùng lẫn mũi tên nét liền cho phản hồi trả về. | Thêm nhánh `alt` khi `matched_chunks` rỗng để hệ thống từ chối an toàn, tách rõ mũi tên đồng bộ (`->>`) và phản hồi (`-->>`). |
+| 6 | Một số mũi tên trong sơ đồ luồng thiếu nhãn giao thức kết nối. | Bổ sung đầy đủ `HTTPS/REST`, `gRPC`, `SQL`, `Redis Protocol`, `File I/O nội bộ`. |
 
-## 5. Nhiệm vụ 4: Ghi quyết định kiến trúc (ADR)
+## 5. Quyết định kiến trúc (ADR)
 
-Hai tài liệu quyết định kiến trúc chi tiết theo mẫu Michael Nygard được lưu độc lập trong thư mục `adr/`:
+Hai tài liệu quyết định kiến trúc theo mẫu Michael Nygard cho điểm quyết định D1 và D3 gồm [ADR-0001: Chọn kho lưu trữ vector cho phân hệ RAG](../adr/0001-chon-vector-store.md) và [ADR-0002: Chọn cơ chế phân quyền truy xuất tài liệu trong phân hệ RAG](../adr/0002-co-che-phan-quyen-truy-xuat.md).
 
-- [ADR-0001: Chọn kho lưu trữ vector cho phân hệ RAG](../adr/0001-chon-vector-store.md)
-- [ADR-0002: Chọn cơ chế phân quyền truy xuất tài liệu trong phân hệ RAG](../adr/0002-co-che-phan-quyen-truy-xuat.md)
+## 6. Kiểm chứng khái niệm Cosine Similarity và lọc quyền bằng Python
 
-## 6. Mở rộng tùy chọn: Kiểm chứng khái niệm Cosine Similarity và lọc quyền bằng Python thuần
+Để kiểm chứng ý tưởng tìm kiếm vector kết hợp `pre-filter` theo `allowed_role` trực tiếp trên máy cá nhân, tôi viết và chạy script [scripts/rag_demo.py](../scripts/rag_demo.py) chỉ dùng thư viện chuẩn Python (`math`). Bộ dữ liệu mô phỏng gồm 5 tài liệu y khoa giả lập (3 phác đồ chuyên môn `allowed_role = "doctor"` và 2 tài liệu hướng dẫn chung `allowed_role = "patient"`). Mỗi văn bản được chuyển thành vector đặc trưng 5 chiều theo 5 nhóm từ khóa lâm sàng rồi chuẩn hóa chuẩn L2 về độ dài đơn vị. Trước khi tính điểm tương đồng, bộ tìm kiếm lọc trước danh sách tài liệu theo quyền của người dùng (`patient` chỉ thấy tài liệu nhãn `patient`, `doctor` thấy cả hai nhóm).
 
-Để kiểm chứng cơ chế tìm kiếm vector kèm lọc `pre-filter` theo `allowed_role` ngay trên máy tính cá nhân mà không cần cài thư viện ngoài, tôi xây dựng và chạy thử script [scripts/rag_demo.py](../scripts/rag_demo.py) chỉ dùng thư viện chuẩn của Python (`math`).
-
-- **Thiết kế mô phỏng:** Kho gồm 5 tài liệu y khoa giả lập (3 phác đồ chuyên môn `allowed_role = "doctor"` và 2 tài liệu hướng dẫn chung `allowed_role = "patient"`). Mỗi văn bản được biểu diễn thành vector 5 chiều theo 5 nhóm từ khóa lâm sàng (`[tăng_huyết_áp, đái_tháo_đường, kháng_sinh, liều_lượng_chuyên_sâu, dinh_dưỡng_tại_nhà]`), sau đó chuẩn hóa chuẩn L2 sao cho độ dài mỗi vector bằng 1.
-- **Lọc quyền trước khi chấm điểm (`pre-filter`):** Nếu người dùng có vai trò `patient`, bộ tìm kiếm chỉ duyệt các tài liệu mang nhãn `patient`; bác sĩ (`doctor`) được duyệt cả hai nhóm.
-
-### 6.1. Vì sao Cosine Similarity so sánh hướng của vector chứ không phải độ dài?
+### 6.1. Vì sao Cosine Similarity so sánh hướng vector chứ không phải độ dài?
 
 Công thức độ tương đồng Cosine giữa hai vector $\vec{u}$ và $\vec{v}$ là:
 
 $$\cos(\theta) = \frac{\vec{u} \cdot \vec{v}}{\|\vec{u}\|_2 \, \|\vec{v}\|_2}$$
 
-Khi chia tích vô hướng cho tích độ dài chuẩn L2 của hai vector (hoặc chuẩn hóa sẵn từng vector về độ dài đơn vị $\|\vec{u}\|_2 = 1$), độ lớn tuyệt đối của vector bị triệt tiêu hoàn toàn, chỉ còn lại giá trị $\cos(\theta)$ phụ thuộc duy nhất vào góc $\theta$ giữa hai hướng trong không gian đặc trưng. Trong bài toán tra cứu phác đồ y khoa, một câu hỏi ngắn của bác sĩ (ví dụ 10 từ) có vector thô độ dài nhỏ hơn rất nhiều so với một đoạn phác đồ dài 300 từ lặp lại thuật ngữ nhiều lần. Nếu dùng khoảng cách Euclid, câu hỏi ngắn sẽ bị coi là "xa" đoạn phác đồ dài chỉ vì chênh lệch độ dài văn bản. Nhờ Cosine Similarity chỉ đo sự trùng khớp về **hướng chủ đề**, câu hỏi ngắn và đoạn tài liệu dài cùng nói về một bệnh lý vẫn đạt điểm tương đồng cao gần 1.
+Khi chia tích vô hướng cho tích độ dài chuẩn L2 của hai vector (hoặc chuẩn hóa sẵn từng vector về $\|\vec{u}\|_2 = 1$), độ lớn của từng vector bị khử đi, chỉ còn lại giá trị $\cos(\theta)$ phụ thuộc vào góc $\theta$ giữa hai hướng. Trong bài toán tra cứu phác đồ, câu hỏi của bác sĩ thường chỉ dài 10-15 từ nên vector thô có độ dài rất nhỏ so với một đoạn phác đồ dài vài trăm từ lặp lại nhiều thuật ngữ. Nếu dùng khoảng cách Euclid, hai văn bản cùng chủ đề vẫn bị tính là "xa nhau" chỉ vì chênh lệch độ dài. Nhờ Cosine Similarity đo độ trùng khớp về **hướng chủ đề**, câu hỏi ngắn và đoạn phác đồ dài cùng nói về một bệnh lý vẫn đạt điểm gần 1.
 
 ### 6.2. Kết quả chạy thử thực tế với 3 câu hỏi
 
-Chạy lệnh `python scripts/rag_demo.py` trên máy cá nhân cho kết quả như sau:
+Chạy lệnh `python scripts/rag_demo.py` thu được kết quả:
 
 ```text
 === KIEM CHUNG RAG RULE-BASED EMBEDDER & PRE-FILTER (IMRS - LAB 4) ===
@@ -235,4 +227,4 @@ Cau hoi #3 [Vai tro server-side: patient]: Cach an uong va theo doi duong huyet 
   -> DOC-004 | role=patient | cosine=0.3578 | Huong dan theo doi Huyet ap tai nha danh cho benh nhan
 ```
 
-Kết quả câu hỏi #1 và #2 cùng một nội dung truy vấn nhưng khác vai trò (`doctor` so với `patient`) minh họa trực quan hiệu quả của pre-filter: tài khoản bệnh nhân hoàn toàn không nhận được tài liệu phác đồ `DOC-002`, hệ thống trả về thông báo từ chối an toàn thay vì rò rỉ dữ liệu chuyên môn.
+Ở câu hỏi #1 và #2 có cùng nội dung truy vấn nhưng khác vai trò (`doctor` và `patient`), cơ chế pre-filter chặn hoàn toàn tài liệu `DOC-002` đối với tài khoản bệnh nhân và trả thông báo từ chối an toàn thay vì để lộ nội dung phác đồ chuyên môn.

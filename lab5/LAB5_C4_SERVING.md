@@ -1,34 +1,34 @@
 # Lab 5: Mô hình C4 và chiến thuật phục vụ mô hình LLM (Model Serving)
 
-- **Sinh viên thực hiện:** Nguyễn Quang Trường — MSSV: 29212730635
-- **Môn học:** CMU-SE 403 — Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
-- **Hệ thống mục tiêu:** Intelligent Medical Record System (IMRS) — Phân hệ LLM Serving Gateway
+- Sinh viên thực hiện: Nguyễn Quang Trường (MSSV: 29212730635)
+- Môn học: CMU-SE 403: Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
+- Hệ thống: Intelligent Medical Record System (IMRS), phân hệ LLM Serving Gateway
 
 ## 1. Bối cảnh phục vụ mô hình nội bộ
 
-Trong hạ tầng on-premise của bệnh viện, máy chủ AI chỉ có sẵn **1 GPU NVIDIA RTX 4090 (24GB VRAM)** (`TC02`) nhưng phải phục vụ song song hai tác vụ: Trợ lý tra cứu phác đồ RAG (Lab 4) và Tóm tắt bệnh án (`UC05`). Vào giờ cao điểm có 100 kết nối đồng thời với cam kết thời gian bắt đầu phản hồi TTFT < 1,5 giây (`QA01`). Ngoài ra, khi dịch vụ LLM chính mất kết nối đột ngột, hệ thống phải tự chuyển sang mô hình dự phòng chạy CPU trong vòng <= 5 giây mà không làm gián đoạn ứng dụng chính (`QA03`, `TC04`).
+Trong hạ tầng on-premise của bệnh viện, máy chủ AI chỉ có sẵn **1 GPU NVIDIA RTX 4090 (24GB VRAM)** (`TC02`) nhưng phải phục vụ song song hai tính năng: Trợ lý tra cứu phác đồ RAG (Lab 4) và Tóm tắt bệnh án (`UC05`). Vào giờ cao điểm có 100 kết nối đồng thời với yêu cầu thời gian bắt đầu phản hồi TTFT nhỏ hơn 1,5 giây (`QA01`). Ngoài ra, khi dịch vụ LLM chính mất kết nối đột ngột, hệ thống phải tự chuyển sang mô hình dự phòng chạy CPU trong vòng 5 giây mà không làm gián đoạn ứng dụng chính (`QA03`, `TC04`).
 
-Lab 5 giải quyết bài toán trên ở mức kiến trúc: ánh xạ chiến thuật chuẩn giáo trình, mô hình hóa bộ sơ đồ C4 ba cấp độ, đặc tả sơ đồ tuần tự chuyển mạch Circuit Breaker, thiết kế Deployment View bảo đảm ràng buộc PII, và tính toán năng lực xử lý cho cấu hình Dynamic Batching.
+Lab 5 giải quyết bài toán này ở mức thiết kế kiến trúc và ước lượng năng lực: ánh xạ chiến thuật chuẩn giáo trình, xây dựng bộ sơ đồ C4 ba cấp độ, mô hình hóa luồng chuyển mạch Circuit Breaker, vẽ sơ đồ triển khai bảo đảm ràng buộc PII và tính toán đánh đổi Latency/Throughput cho cấu hình Dynamic Batching.
 
-## 2. Nhiệm vụ 1: Lựa chọn và ánh xạ chiến thuật kiến trúc (Tactics Mapping)
+## 2. Lựa chọn và ánh xạ chiến thuật kiến trúc (Tactics Mapping)
 
-Các chiến thuật dưới đây được đối chiếu trực tiếp theo danh mục của **Bass, Clements & Kazman (*Software Architecture in Practice*)**. Trong bước nháp ban đầu, AI tự đặt một số tên không có trong giáo trình như *"Caching Tactic"*, *"Circuit Breaker Tactic"* và *"Failover Tactic"*. Tôi đã hiệu chỉnh lại toàn bộ về tên và nhóm chuẩn: `Maintain Multiple Copies of Data`, `Exception Detection`, `Removal from Service`, `Degradation` và `Spare`.
+Các chiến thuật dưới đây được đối chiếu theo danh mục của **Bass, Clements & Kazman (*Software Architecture in Practice*)**. Ở bản nháp đầu tiên, AI tự đặt một số tên không có trong giáo trình như *"Caching Tactic"*, *"Circuit Breaker Tactic"* và *"Failover Tactic"*. Tôi đã hiệu chỉnh lại về tên và nhóm chuẩn gồm `Maintain Multiple Copies of Data`, `Exception Detection`, `Removal from Service`, `Degradation` và `Spare`.
 
 | Chiến thuật (chuẩn Bass, Clements & Kazman) | Nhóm chiến thuật | ASR phục vụ | Thành phần hiện thực | Tác động phụ (Trade-off) |
 | --- | --- | --- | --- | --- |
-| `Schedule Resources` (Dynamic Batching) | Performance – Manage Resources | QA01 (Thông lượng giờ cao điểm trên 1 GPU RTX 4090) | `BatchScheduler` | Tăng thêm độ trễ chờ gom lô tối đa `MAX_WAIT_TIME` (50 ms) trước khi đẩy vào GPU. |
-| `Maintain Multiple Copies of Data` (Caching) | Performance – Manage Resources | QA01 (Rút ngắn TTFT cho câu hỏi phác đồ lặp lại) | `ResponseCache` (Redis) | Tiêu tốn thêm RAM; có nguy cơ trả nội dung cũ nếu phác đồ được cập nhật nhưng chưa xóa khóa cache. |
-| `Bound Queue Sizes` | Performance – Manage Resources | QA01 (Chống tràn bộ nhớ và chờ vô hạn khi đột biến tải) | `BatchScheduler`, `MessageQueue` | Yêu cầu vượt sức chứa hàng đợi sẽ bị từ chối sớm (`429`/`503`) thay vì xếp hàng tiếp. |
-| `Introduce Concurrency` | Performance – Manage Resources | QA01 (Xử lý 100 kết nối đồng thời, SSE streaming) | `LLM Serving Gateway` (FastAPI asyncio) | Tăng độ phức tạp kiểm soát luồng bất đồng bộ và ngữ cảnh kết nối đồng thời. |
-| `Limit Event Response` | Performance – Control Resource Demand | QA01, QA02 (Ngăn một người dùng chiếm trọn GPU) | `RateLimiter` (Token Bucket) | Người dùng gửi liên tiếp nhiều câu hỏi trong thời gian ngắn sẽ bị giới hạn tạm thời. |
-| `Heartbeat` & `Exception Detection` | Availability – Detect Faults | QA03 (Phát hiện mất kết nối LLM chính trong <= 5 giây) | `CircuitBreaker`, `MetricsExporter` | Phát sinh tải thăm dò định kỳ nhỏ; nếu đặt timeout quá chặt dễ chuyển mạch nhầm khi GPU hơi chậm. |
-| `Removal from Service` (trạng thái Open của Circuit Breaker) | Availability – Prevent Faults | QA03 (Cách ly tạm nút LLM lỗi, tránh xếp hàng treo) | `CircuitBreaker` | Mọi yêu cầu trong thời gian mở mạch bị buộc đi đường dự phòng dù LLM chính có thể vừa hồi lại ngay sau đó. |
-| `Degradation` kết hợp `Spare` (Fallback offline model) | Availability – Recover from Faults | QA03, TC04 (Duy trì dịch vụ khi GPU/LLM chính sự cố) | `Fallback LLM Worker` (CPU) | Mô hình dự phòng nhỏ hơn nên tốc độ sinh token chậm hơn và chất lượng diễn đạt suy giảm. |
-| `Retry` (có giới hạn & backoff ở trạng thái Half-Open) | Availability – Recover from Faults | QA03 (Kiểm tra phục hồi LLM chính an toàn) | `CircuitBreaker` | Tăng nhẹ độ trễ cho yêu cầu thăm dò nếu nút chính vẫn chưa sẵn sàng. |
+| `Schedule Resources` (Dynamic Batching) | Performance (Manage Resources) | QA01 (Thông lượng giờ cao điểm trên 1 GPU RTX 4090) | `BatchScheduler` | Tăng thêm độ trễ chờ gom lô tối đa `MAX_WAIT_TIME` (50 ms) trước khi đẩy vào GPU. |
+| `Maintain Multiple Copies of Data` (Caching) | Performance (Manage Resources) | QA01 (Rút ngắn TTFT cho câu hỏi phác đồ lặp lại) | `ResponseCache` (Redis) | Tốn thêm RAM và có nguy cơ trả nội dung cũ nếu phác đồ cập nhật nhưng chưa xóa khóa cache. |
+| `Bound Queue Sizes` | Performance (Manage Resources) | QA01 (Tránh tràn bộ nhớ và chờ vô hạn khi tải tăng đột biến) | `BatchScheduler`, `MessageQueue` | Yêu cầu vượt sức chứa hàng đợi sẽ bị từ chối sớm (`429`/`503`) thay vì xếp hàng tiếp. |
+| `Introduce Concurrency` | Performance (Manage Resources) | QA01 (Xử lý 100 kết nối đồng thời, SSE streaming) | `LLM Serving Gateway` (FastAPI asyncio) | Tăng độ phức tạp kiểm soát luồng bất đồng bộ và ngữ cảnh kết nối đồng thời. |
+| `Limit Event Response` | Performance (Control Resource Demand) | QA01, QA02 (Ngăn một người dùng chiếm trọn GPU) | `RateLimiter` (Token Bucket) | Người dùng gửi liên tiếp nhiều câu hỏi trong thời gian ngắn sẽ bị giới hạn tạm thời. |
+| `Heartbeat` và `Exception Detection` | Availability (Detect Faults) | QA03 (Phát hiện mất kết nối LLM chính trong <= 5 giây) | `CircuitBreaker`, `MetricsExporter` | Tốn một lượng nhỏ tài nguyên thăm dò định kỳ; nếu đặt timeout quá ngắn dễ chuyển mạch nhầm khi GPU hơi chậm. |
+| `Removal from Service` (trạng thái Open của Circuit Breaker) | Availability (Prevent Faults) | QA03 (Cách ly tạm nút LLM lỗi, tránh xếp hàng treo) | `CircuitBreaker` | Mọi yêu cầu trong thời gian mở mạch bị buộc đi qua mô hình dự phòng dù LLM chính có thể vừa hồi lại ngay sau đó. |
+| `Degradation` kết hợp `Spare` (Fallback offline model) | Availability (Recover from Faults) | QA03, TC04 (Duy trì dịch vụ khi GPU/LLM chính gặp sự cố) | `Fallback LLM Worker` (CPU) | Mô hình dự phòng nhỏ hơn nên tốc độ sinh token chậm hơn và chất lượng câu trả lời giảm. |
+| `Retry` (có giới hạn và backoff ở trạng thái Half-Open) | Availability (Recover from Faults) | QA03 (Kiểm tra phục hồi LLM chính an toàn) | `CircuitBreaker` | Tăng nhẹ độ trễ cho yêu cầu thăm dò nếu nút chính vẫn chưa sẵn sàng. |
 
-## 3. Nhiệm vụ 2: Bộ sơ đồ kiến trúc theo mô hình C4 (Level 1–3)
+## 3. Bộ sơ đồ kiến trúc theo mô hình C4 (Level 1 đến Level 3)
 
-### 3.1. C4 Level 1 — System Context Diagram
+### 3.1. C4 Level 1: System Context Diagram
 
 ![IMRS C4 Level 1 System Context](../assets/lab5/lab5_c4_l1_context.png)
 
@@ -52,7 +52,7 @@ SHOW_LEGEND()
 @enduml
 ```
 
-### 3.2. C4 Level 2 — Container Diagram
+### 3.2. C4 Level 2: Container Diagram
 
 ![IMRS C4 Level 2 Container Diagram](../assets/lab5/lab5_c4_l2_container.png)
 
@@ -101,7 +101,7 @@ SHOW_LEGEND()
 @enduml
 ```
 
-### 3.3. C4 Level 3 — Component Diagram của LLM Serving Gateway
+### 3.3. C4 Level 3: Component Diagram của LLM Serving Gateway
 
 ![LLM Serving Gateway C4 Level 3 Component Diagram](../assets/lab5/lab5_c4_l3_component.png)
 
@@ -149,14 +149,14 @@ SHOW_LEGEND()
 
 | # | Tiêu chí rà soát | Đạt? | Lỗi AI đã phát hiện và chỉnh sửa |
 | --- | --- | --- | --- |
-| 1 | Mỗi phần tử có tên, loại, công nghệ và trách nhiệm rõ ràng | Đạt | Bản nháp Level 2 của AI ghi chung chung `"Database"` và `"AI Service"` không nêu công nghệ. Đã ghi cụ thể `PostgreSQL 16`, `Qdrant`, `vLLM / GPU RTX 4090`, `llama.cpp / CPU`. |
-| 2 | Mọi quan hệ có nhãn hành động và giao thức | Đạt | Bản nháp Level 3 thiếu giao thức giữa `RequestRouter` và các component nội bộ (`In-process call` / `asyncio Queue`) và thiếu nhãn `SSE streaming`. Đã bổ sung đầy đủ. |
-| 3 | Không có phần tử "ma" do AI tự thêm mà không có lý do | Đạt | AI tự thêm `"Cloud Load Balancer"` và `"OpenAI Fallback API"` vào Level 2 dù vi phạm `TC01` và `TC03`. Đã loại bỏ hoàn toàn. |
-| 4 | Tên phần tử nhất quán giữa Level 1, 2, 3 và với Lab 4 | Đạt | AI đặt tên `"RAG Backend"` ở Level 2 nhưng gọi `"IMRS Backend"` ở Level 3. Đã chuẩn hóa về `IMRS Backend`, `Vector Store (Qdrant)`, `LLM Serving Gateway`, `ResponseCache`. |
-| 5 | Đúng cấp độ trừu tượng (không lẫn component vào sơ đồ container) | Đạt | Bản nháp Level 2 vẽ cả `PIIRedactor`, `BatchScheduler` và `CircuitBreaker` thành các ô riêng ngang hàng với `PostgreSQL`. Đã gom chúng về đúng container `IMRS Backend` và `LLM Serving Gateway`, chỉ tách chi tiết ở Level 3. |
-| 6 | Có chú giải (legend) và hiển thị không lỗi cú pháp | Đạt | Bản nháp Level 3 thiếu `SHOW_LEGEND()` và thiếu `MetricsExporter`. Đã thêm đủ cả hai và kiểm tra render PNG thành công qua Kroki.io. |
+| 1 | Mỗi phần tử có tên, loại, công nghệ và trách nhiệm rõ ràng | Đạt | Bản nháp Level 2 của AI ghi chung chung `"Database"` và `"AI Service"` không có công nghệ cụ thể. Đã ghi rõ `PostgreSQL 16`, `Qdrant`, `vLLM / GPU RTX 4090`, `llama.cpp / CPU`. |
+| 2 | Mọi quan hệ có nhãn hành động và giao thức | Đạt | Bản nháp Level 3 thiếu nhãn giao thức giữa `RequestRouter` và các thành phần bên trong (`In-process call`, `asyncio Queue`) và thiếu nhãn `SSE streaming`. Đã bổ sung đầy đủ. |
+| 3 | Không có phần tử "ma" do AI tự thêm mà không có lý do | Đạt | AI tự thêm `"Cloud Load Balancer"` và `"OpenAI Fallback API"` vào Level 2 dù vi phạm `TC01` và `TC03`. Đã xóa bỏ hoàn toàn. |
+| 4 | Tên phần tử nhất quán giữa Level 1, 2, 3 và với Lab 4 | Đạt | AI đặt tên `"RAG Backend"` ở Level 2 nhưng gọi `"IMRS Backend"` ở Level 3. Đã thống nhất thành `IMRS Backend`, `Vector Store (Qdrant)`, `LLM Serving Gateway`, `ResponseCache`. |
+| 5 | Đúng cấp độ trừu tượng (không lẫn component vào sơ đồ container) | Đạt | Bản nháp Level 2 vẽ cả `PIIRedactor`, `BatchScheduler` và `CircuitBreaker` ngang hàng với `PostgreSQL`. Đã gom về đúng container `IMRS Backend` và `LLM Serving Gateway`, chỉ tách chi tiết ở Level 3. |
+| 6 | Có chú giải (legend) và hiển thị không lỗi cú pháp | Đạt | Bản nháp Level 3 thiếu `SHOW_LEGEND()` và thiếu `MetricsExporter`. Đã thêm đủ cả hai và kiểm tra render ảnh sạch lỗi. |
 
-## 4. Nhiệm vụ 3: Sequence Diagram kịch bản lỗi và Deployment View
+## 4. Sequence Diagram kịch bản lỗi và Deployment View
 
 ### 4.1. Sequence Diagram kịch bản lỗi Circuit Breaker (Closed -> Open -> Half-Open -> Closed)
 
@@ -245,7 +245,7 @@ deactivate BE
 @enduml
 ```
 
-Sơ đồ trên thể hiện đầy đủ ba trạng thái của `CircuitBreaker` (`CLOSED` -> `OPEN` -> `HALF-OPEN` và hai nhánh kết thúc về `CLOSED` hoặc quay lại `OPEN`), đồng thời ghi rõ cờ `is_degraded = true` xuống bảng `AILog` (khớp cột đã thiết kế ở Lab 2) và hiển thị cảnh báo trực quan trên giao diện để bác sĩ biết kết quả đang được sinh từ mô hình dự phòng có độ chính xác thấp hơn. Với thời gian timeout mỗi yêu cầu 3 giây và chuyển mạch ngay sang CPU worker đã nạp sẵn trong RAM, tổng thời gian chuyển đổi nằm trong ngưỡng `<= 5 giây` của `QA03`.
+Sơ đồ trên thể hiện đủ ba trạng thái của `CircuitBreaker` (`CLOSED`, `OPEN`, `HALF-OPEN` cùng hai nhánh kết thúc về `CLOSED` hoặc quay lại `OPEN`), ghi rõ cờ `is_degraded = true` vào bảng `AILog` (đồng nhất với mô hình dữ liệu ở Lab 2) và trả cảnh báo lên màn hình để bác sĩ biết câu trả lời đang đến từ mô hình dự phòng. Với mức timeout 3 giây và mô hình dự phòng CPU luôn nạp sẵn trong RAM, thời gian chuyển mạch nằm trong giới hạn 5 giây của `QA03`.
 
 ### 4.2. Deployment View (Kiến trúc triển khai nội bộ)
 
@@ -310,7 +310,7 @@ SttArt --> PGArt : SQL / TLS
 FW -[#CC0000,dashed]up- Net : DENY ALL Outbound PHI/PII\n(Egress Firewall Rule)
 
 legend bottom
-  |= Vùng / Quy tắc |= Mục đích bảo mật và tuân thủ TC01–TC04 |
+  |= Vùng / Quy tắc |= Mục đích bảo mật và tuân thủ TC01-TC04 |
   | Hospital Intranet VLAN | Toàn bộ 4 nút máy chủ nằm vật lý trong phòng máy bệnh viện (on-premise). |
   | Egress Firewall DENY ALL | Chặn hoàn toàn kết nối đi ra Internet từ các nút ứng dụng, GPU và dữ liệu. |
   | Tách riêng GPU Inference Node | Dành trọn 24GB VRAM RTX 4090 cho Primary LLM; Fallback và Embedding chạy trên App Node CPU. |
@@ -318,64 +318,46 @@ endlegend
 @enduml
 ```
 
-**Giải trình thỏa mãn ràng buộc PII (`TC03`):**
+Toàn bộ bốn nhóm nút triển khai (máy trạm lâm sàng, máy chủ ứng dụng, máy chủ GPU RTX 4090 và máy chủ dữ liệu) đều đặt trong VLAN nội bộ bệnh viện (`10.20.0.0/16`). Tường lửa áp dụng chính sách chặn mặc định chiều đi ra (`default-deny outbound`) cho các nút ứng dụng, GPU và cơ sở dữ liệu nên không có tuyến mạng nào đưa hồ sơ bệnh nhân, câu hỏi bác sĩ hay vector nhúng ra ngoài Internet (`TC03`). Khi cần cập nhật trọng số mô hình mã nguồn mở, quản trị viên CNTT thực hiện ngoại tuyến từ kho nội bộ đã kiểm duyệt. Trong mạng nội bộ, kết nối giữa các nút đều bọc TLS và dữ liệu trên đĩa ở `PostgreSQL` được mã hóa AES-256.
 
-Kiến trúc triển khai đặt toàn bộ bốn nhóm nút (máy trạm lâm sàng, nút máy chủ ứng dụng, nút máy chủ GPU RTX 4090 và nút cơ sở dữ liệu) trong cùng VLAN nội bộ bệnh viện (`10.20.0.0/16`). Chính sách tường lửa áp dụng quy tắc **default-deny outbound** đối với tầng ứng dụng, GPU và cơ sở dữ liệu: không có bất kỳ tuyến mạng nào cho phép gói tin chứa hồ sơ bệnh nhân, câu hỏi bác sĩ hay vector nhúng đi ra Internet công cộng. Việc cập nhật trọng số mô hình mã nguồn mở (LLM, Whisper, Embedding) chỉ được quản trị viên CNTT thực hiện ngoại tuyến thông qua kho nội bộ đã kiểm duyệt. Bên trong mạng nội bộ, dữ liệu trên đường truyền giữa các nút được mã hóa TLS và dữ liệu lưu trong `PostgreSQL` (cột `full_name_enc` và phân vùng đĩa) được mã hóa ở trạng thái nghỉ (at-rest encryption).
+## 5. Ước lượng năng lực và phân tích đánh đổi Latency và Throughput
 
-## 5. Nhiệm vụ 4: Ước lượng năng lực và phân tích đánh đổi Latency – Throughput
+Bảng tính năng lực dùng công thức Excel động được lưu tại [lab5/IMRS_Capacity_Estimation.xlsx](IMRS_Capacity_Estimation.xlsx).
 
-Bảng tính có đầy đủ công thức Excel (không nhập cứng kết quả) được lưu tại [lab5/IMRS_Capacity_Estimation.xlsx](IMRS_Capacity_Estimation.xlsx).
+### 5.1. Giả định đầu vào và kết quả tính toán
 
-### 5.1. Giả định đầu vào và bảng tính tổng hợp
-
-- Số bác sĩ hoạt động giờ cao điểm: $N = 100$ bác sĩ.
-- Chu kỳ gửi câu hỏi trung bình mỗi bác sĩ: $T_{\text{interval}} = 30\text{ giây}$.
-- Thời gian chờ gom lô tối đa: `MAX_WAIT_TIME` $= 50\text{ ms} = 0,05\text{ s}$.
-- Chi phí cố định các bước phụ trợ RAG trước khi gọi LLM (Embedding + Qdrant pre-filter + PIIRedactor): ước lượng $T_{\text{rag}} \approx 0,15\text{ s}$.
-- Tải đến giờ cao điểm:
+Với tải giờ cao điểm 100 bác sĩ, mỗi bác sĩ gửi trung bình 1 câu hỏi mỗi 30 giây, thời gian chờ gom lô tối đa `MAX_WAIT_TIME = 50 ms` (`0,05 s`) và thời gian phụ trợ RAG ước lượng `0,15 s` (gồm Embedding, Qdrant pre-filter và PIIRedactor), tốc độ tải đến là:
 
 $$\lambda = \frac{100}{30} \approx 3,3333\text{ req/s}$$
 
-| Cấu hình kích thước lô ($B$) | Thời gian GPU xử lý 1 lô ($T_{\text{gpu}}$, s) | Tải đến $\lambda$ (req/s) | Thông lượng tối đa $\mu = B / T_{\text{gpu}}$ (req/s) | Hệ số sử dụng GPU $\rho = \lambda / \mu$ | Ước lượng độ trễ tối thiểu $T_{\text{gpu}} + \text{MAX\_WAIT} + T_{\text{rag}}$ (s) | Đánh giá khả năng đáp ứng tải |
+| Cấu hình kích thước lô ($B$) | Thời gian GPU xử lý 1 lô ($T_{\text{gpu}}$, s) | Tải đến $\lambda$ (req/s) | Thông lượng tối đa $\mu = B / T_{\text{gpu}}$ (req/s) | Hệ số sử dụng GPU $\rho = \lambda / \mu$ | Độ trễ cơ sở ước lượng $T_{\text{gpu}} + \text{MAX\_WAIT} + T_{\text{rag}}$ (s) | Đánh giá đáp ứng tải |
 | --- | --- | --- | --- | --- | --- | --- |
 | Lô 1 (`B = 1`) | 0,40 | 3,3333 | 2,5000 | **1,3333 (133,3%)** | Không ổn định (hàng đợi tăng vô hạn) | **KHÔNG ĐẠT** ($\rho > 1$, quá tải) |
-| Lô 4 (`B = 4`) | 0,60 | 3,3333 | 6,6667 | **0,5000 (50,0%)** | ~0,80 s (chưa tính hàng đợi nhỏ; < 1,5 s) | **PHÙ HỢP NHẤT** (cân bằng tốt tải và TTFT) |
-| Lô 8 (`B = 8`) | 0,90 | 3,3333 | 8,8889 | **0,3750 (37,5%)** | ~1,10 s (sát trần 1,5 s nếu có thêm dao động tải) | Đạt về thông lượng nhưng độ trễ lô cao hơn |
+| Lô 4 (`B = 4`) | 0,60 | 3,3333 | 6,6667 | **0,5000 (50,0%)** | ~0,80 s (còn biên an toàn dưới 1,5 s) | **PHÙ HỢP NHẤT** (cân bằng tải và TTFT) |
+| Lô 8 (`B = 8`) | 0,90 | 3,3333 | 8,8889 | **0,3750 (37,5%)** | ~1,10 s (gần trần 1,5 s nếu tải dao động) | Đạt về thông lượng nhưng độ trễ lô cao hơn |
 
-### 5.2. Kiểm chứng tính tay (tự tính lại 2 dòng và ghi nhận lỗi AI)
+### 5.2. Kiểm chứng tính tay và lỗi phát hiện ở bản nháp AI
 
-**Kiểm chứng dòng 1 (`B = 1`, $T_{\text{gpu}} = 0,4\text{ s}$):**
+Tính tay lại hai cấu hình đầu để kiểm chứng bảng tính:
 
-- Tải đến: $\lambda = \frac{100\text{ người}}{30\text{ s/yêu cầu}} = \frac{10}{3} \approx 3,3333\text{ req/s}$.
-- Thông lượng tối đa: $\mu_1 = \frac{1\text{ req}}{0,4\text{ s}} = 2,50\text{ req/s}$.
-- Hệ số sử dụng GPU: $\rho_1 = \frac{\lambda}{\mu_1} = \frac{10/3}{2,5} = \frac{10}{7,5} = \frac{4}{3} \approx 1,3333$.
-- *Nhận xét:* Vì $\rho_1 = 1,3333 > 1$, mỗi giây có trung bình $3,33 - 2,50 = 0,83$ yêu cầu bị dồn ứ thêm vào hàng đợi. Sau chỉ 1 phút cao điểm, hàng đợi tăng thêm khoảng 50 yêu cầu (~20 giây chờ), phá vỡ hoàn toàn ngưỡng TTFT < 1,5 giây.
+- Với dòng **Lô 1** ($B = 1$, $T_{\text{gpu}} = 0,4\text{ s}$): tải đến $\lambda = 100 / 30 \approx 3,3333\text{ req/s}$; thông lượng tối đa $\mu_1 = 1 / 0,4 = 2,50\text{ req/s}$; hệ số sử dụng GPU $\rho_1 = 3,3333 / 2,50 \approx 1,3333$. Do $\rho_1 > 1$, mỗi giây có trung bình khoảng 0,83 yêu cầu dồn thêm vào hàng đợi; sau 1 phút hàng đợi tích thêm gần 50 yêu cầu (~20 giây chờ), vượt xa ngưỡng 1,5 giây.
+- Với dòng **Lô 4** ($B = 4$, $T_{\text{gpu}} = 0,6\text{ s}$): thông lượng tối đa $\mu_4 = 4 / 0,6 \approx 6,6667\text{ req/s}$; hệ số sử dụng GPU $\rho_4 = 3,3333 / 6,6667 = 0,50$ (50%). Độ trễ cơ sở là $0,60 + 0,05 + 0,15 = 0,80\text{ s}$, còn dư khoảng 0,70 s biên an toàn dưới trần 1,5 s cho dao động hàng đợi và thời gian xuất token đầu tiên.
 
-**Kiểm chứng dòng 2 (`B = 4`, $T_{\text{gpu}} = 0,6\text{ s}$):**
-
-- Thông lượng tối đa: $\mu_4 = \frac{4\text{ req}}{0,6\text{ s}} = \frac{20}{3} \approx 6,6667\text{ req/s}$.
-- Hệ số sử dụng GPU: $\rho_4 = \frac{\lambda}{\mu_4} = \frac{10/3}{20/3} = 0,50$ (50%).
-- Độ trễ ước lượng cơ sở (khi lô đi vào GPU): $T_{\text{base}} = 0,60\text{ s} + 0,05\text{ s} + 0,15\text{ s} = 0,80\text{ s}$, còn dư khoảng 0,70 s biên an toàn dưới ngưỡng 1,5 s cho biến động hàng đợi và thời gian truyền token đầu tiên.
-
-**Lỗi AI đã phát hiện khi kiểm chứng bảng tính:** Ở lần nháp công thức đầu tiên, AI cộng thẳng giá trị `50` (đơn vị ms) vào `0,6` (đơn vị giây) mà quên chia 1000, ra kết quả vô lý là `50,6 giây` (ghi nhận trong `AI_LOG.md`). Ngoài ra, AI ban đầu kết luận `B = 8` là tối ưu nhất chỉ vì thấy $\rho = 37,5\%$ thấp nhất mà bỏ qua thực tế là với tải $3,33\text{ req/s}$ và `MAX_WAIT_TIME = 50 ms`, một cửa sổ 50 ms hiếm khi gom đủ 8 yêu cầu, còn nếu đợi đủ 8 yêu cầu thì độ trễ xử lý GPU đơn lẻ đã chiếm 0,90 s (60% ngân sách 1,5 s).
+Trong quá trình kiểm tra bảng tính AI gợi ý ban đầu, có hai lỗi đã được sửa: AI cộng trực tiếp con số `50` (ms) vào `0,6` (giây) mà quên chia 1000 ra kết quả `50,6 giây`; và AI vội kết luận `B = 8` tốt nhất chỉ vì hệ số sử dụng 37,5% thấp nhất mà bỏ qua việc với tải 3,33 req/s trong cửa sổ 50 ms hiếm khi gom đủ 8 yêu cầu, còn nếu chờ đủ 8 thì riêng bước xử lý lô đã mất 0,90 s.
 
 ### 5.3. Phân tích Sensitivity Point và Trade-off Point cho `MAX_WAIT_TIME`
 
-Tham số `MAX_WAIT_TIME` quyết định `BatchScheduler` sẵn sàng giữ yêu cầu đầu tiên trong lô chờ bao lâu để gom thêm các yêu cầu đến sau trước khi đẩy xuống GPU. Phân tích độ nhạy ở hai thái cực cho thấy tác động rất mạnh của tham số này:
+Tham số `MAX_WAIT_TIME` quy định thời gian `BatchScheduler` giữ yêu cầu đầu lô để gom thêm yêu cầu đến sau trước khi gửi xuống GPU.
 
-1. **Khi tăng `MAX_WAIT_TIME` lên 500 ms (0,50 s):**
-   - Trong khoảng chờ 0,5 s với tốc độ đến $\lambda = 3,33\text{ req/s}$, trung bình có thêm khoảng $3,33 \times 0,5 \approx 1,67$ yêu cầu mới đến (tổng trung bình ~2,67 yêu cầu/lô). Nhờ kích thước lô thực tế lớn hơn, số lượt gọi GPU giảm đi và thông lượng hữu hiệu tăng rõ rệt.
-   - Tuy nhiên, mọi yêu cầu đến đầu lô đều bị cộng cứng gần 0,50 s thời gian chờ rỗng trước khi GPU bắt đầu chạy. Cộng thêm 0,60 s tính toán (với `B = 4`) và 0,15 s xử lý RAG, TTFT bị đẩy lên khoảng 1,25–1,40 s — quá sát ranh giới 1,5 s của `QA01`. Khi bệnh viện có đợt tăng tải nhẹ vào đầu giờ sáng, tỷ lệ vi phạm SLA sẽ tăng đột biến.
-2. **Khi giảm `MAX_WAIT_TIME` xuống 1 ms (0,001 s):**
-   - Trong 1 ms, số yêu cầu mới đến trung bình chỉ là $3,33 \times 0,001 = 0,0033$. Gần như 99,7% số lần gom lô sẽ hết giờ khi chỉ có đúng **1 yêu cầu** trong lô, khiến hệ thống dù cấu hình `BATCH_SIZE = 4` nhưng lúc vận hành thực tế lại thoái hóa hoàn toàn về **lô 1 (`B = 1`)**!
-   - Lúc đó, thông lượng tối đa rơi về $2,5\text{ req/s} < 3,33\text{ req/s}$ ($\rho > 1$). Trớ trêu là dù giảm thời gian chờ gom lô xuống 1 ms để mong giảm độ trễ, hệ thống lại bị vỡ hàng đợi và đẩy độ trễ thực tế tăng lên hàng chục giây.
-3. **Kết luận về Sensitivity Point và Trade-off Point:**
-   - `MAX_WAIT_TIME` là một **Sensitivity Point** điển hình đối với thuộc tính `Performance`: chỉ cần giảm từ 50 ms xuống 1 ms hoặc tăng lên 500 ms là hệ thống chuyển từ trạng thái hoạt động ổn định sang mất ổn định hàng đợi hoặc áp sát ngưỡng vi phạm TTFT.
-   - Đồng thời, đây là một **Trade-off Point** rõ rệt giữa **Performance (Độ trễ / TTFT)** ở một phía với **Performance (Thông lượng / Throughput)** và **Chi phí phần cứng (`BC01`)** ở phía đối diện. Nếu muốn vừa đạt độ trễ chờ gom lô ~1 ms vừa chịu được tải cao điểm mà không cần gom lô, bệnh viện buộc phải mua thêm ít nhất 1 GPU RTX 4090 nữa (đội chi phí phần cứng và điện/tản nhiệt, đe dọa ngân sách 15.000 USD). Mức `BATCH_SIZE = 4` kết hợp `MAX_WAIT_TIME = 50 ms` (hoặc tinh chỉnh nhẹ trong dải 50–100 ms tùy tải thực tế — kết hợp cơ chế tự động gom lô ngay khi hàng đợi có sẵn chờ trong lúc GPU đang chạy lô trước) đạt điểm cân bằng hợp lý nhất cho bài toán IMRS.
+Nếu tăng `MAX_WAIT_TIME` lên **500 ms (0,50 s)**, với tốc độ đến 3,33 req/s sẽ có thêm trung bình $3,33 \times 0,5 \approx 1,67$ yêu cầu mới trong mỗi cửa sổ chờ (kích thước lô trung bình lớn hơn, giảm số lượt gọi GPU và tăng thông lượng hữu hiệu). Tuy nhiên, các yêu cầu đầu lô bị cộng thêm gần 0,50 s chờ rỗng; ghép với 0,60 s tính toán (`B = 4`) và 0,15 s xử lý RAG sẽ kéo độ trễ cơ sở lên 1,25-1,40 s, quá sát trần 1,5 s của `QA01`.
 
-### 5.4. Mở rộng tùy chọn: Kết quả mô phỏng bằng Python `asyncio`
+Ngược lại, nếu giảm `MAX_WAIT_TIME` xuống **1 ms (0,001 s)**, trong khoảng 1 ms số yêu cầu mới đến trung bình chỉ là $3,33 \times 0,001 = 0,0033$. Khi hàng đợi vừa rỗng, gần như 99,7% lượt gom lô sẽ kết thúc với chỉ 1 yêu cầu duy nhất, khiến hệ thống dễ bị thoái hóa về trạng thái giống **Lô 1** ($\mu = 2,5\text{ req/s} < 3,33\text{ req/s}$), làm hàng đợi dễ ùn ứ khi có đợt tải tăng.
 
-Để kiểm chứng kết luận từ bảng tính Excel dưới dòng yêu cầu ngẫu nhiên (Poisson arrival $\lambda = 3,33\text{ req/s}$, 300 yêu cầu tương đương ~90 giây giờ cao điểm), tôi chạy script [scripts/batching_sim.py](../scripts/batching_sim.py) dùng thuần thư viện chuẩn `asyncio` của Python:
+Do đó, `MAX_WAIT_TIME` là một **Sensitivity Point** rõ rệt với thuộc tính Performance, đồng thời là **Trade-off Point** giữa **độ trễ (Latency/TTFT)** ở một phía với **thông lượng (Throughput)** và **chi phí phần cứng (`BC01`)** ở phía còn lại. Muốn vừa chờ gom lô dưới 1 ms vừa chịu được tải 100 bác sĩ thì bệnh viện buộc phải mua thêm GPU thứ hai, làm ảnh hưởng ngân sách 15.000 USD. Chọn `BATCH_SIZE = 4` với `MAX_WAIT_TIME = 50 ms` đạt mức cân bằng thực tế nhất trên 1 GPU RTX 4090.
+
+### 5.4. Kiểm chứng bằng mô phỏng Python `asyncio`
+
+Để đối chiếu bảng tính tĩnh với dòng yêu cầu ngẫu nhiên (Poisson arrival $\lambda = 3,33\text{ req/s}$, 300 yêu cầu tương đương ~90 giây giờ cao điểm), tôi chạy script [scripts/batching_sim.py](../scripts/batching_sim.py) dùng thư viện chuẩn `asyncio`:
 
 ```text
 === MO PHONG DYNAMIC BATCHING BANG PYTHON ASYNCIO (IMRS - LAB 5) ===
@@ -391,12 +373,8 @@ Lo 8, MAX_WAIT=50ms          |        1.48 |        2.23 |      3.00 |     3.14/
 Lo 8, MAX_WAIT=500ms         |        1.85 |        2.79 |      4.17 |     3.15/s
 ```
 
-**Đối chiếu mô phỏng với bảng tính Excel:**
-
-- Kết quả mô phỏng khẳng định hoàn toàn tính toán tay đối với **Lô 1**: thông lượng bị kẹt ở mức `2,49 req/s` (khớp $\mu = 2,50\text{ req/s}$), hàng đợi phình liên tục khiến độ trễ trung bình lên tới `15,23 giây` và p95 đạt `23,81 giây`.
-- Cấu hình **`Lô 4, MAX_WAIT = 50 ms`** cho cả độ trễ trung bình (`1,31 s` < 1,5 s) lẫn p95 (`2,20 s`) thấp nhất trong toàn bộ 6 kịch bản thử nghiệm. Điểm thú vị khi mô phỏng thực tế so với bảng tính tĩnh là ở mức `MAX_WAIT = 1 ms` với lô 4, khi hàng đợi đang có sẵn yêu cầu dồn lại trong lúc GPU bận chạy lô trước, worker vẫn kịp gom trung bình 2,50 yêu cầu/lô chứ không hoàn toàn rơi về 1,00 — nhưng độ trễ p95 vẫn kém hơn mức `50 ms` vì dễ xuất hiện các lô đơn lẻ lúc hàng đợi vừa rỗng.
-- Với **Lô 8**, tăng `MAX_WAIT` lên `500 ms` đẩy độ trễ trung bình lên `1,85 s` (vượt ngưỡng 1,5 s) do thời gian chờ gom lô cộng với thời gian xử lý lô lớn. Lưu ý rằng độ trễ trong mô phỏng là thời gian hoàn tất toàn bộ bước suy luận lô; khi bật **SSE streaming** trên thực tế, TTFT (token đầu tiên) còn thấp hơn nữa so với độ trễ kết thúc lô.
+Số liệu mô phỏng khớp với kết quả tính tay cho **Lô 1**: thông lượng chạm trần ở `2,49 req/s` và độ trễ trung bình vọt lên `15,23 s` (p95 tới `23,81 s`). Cấu hình **Lô 4, `MAX_WAIT = 50 ms`** cho cả độ trễ trung bình (`1,31 s`) và p95 (`2,20 s`) thấp nhất trong 6 kịch bản. Với **Lô 8, `MAX_WAIT = 500 ms`**, độ trễ trung bình tăng lên `1,85 s`, vượt ngưỡng 1,5 s. Lưu ý rằng con số trong mô phỏng đo tới thời điểm xử lý xong toàn bộ lô; khi bật SSE streaming ở thực tế, TTFT (token đầu tiên) sẽ còn nhỏ hơn nữa.
 
 ## 6. Quyết định kiến trúc (ADR)
 
-Quyết định cấu hình Dynamic Batching dựa trên số liệu bảng tính và mô phỏng được ghi nhận đầy đủ tại [adr/0003-cau-hinh-dynamic-batching.md](../adr/0003-cau-hinh-dynamic-batching.md).
+Chi tiết quyết định chọn cấu hình Dynamic Batching dựa trên số liệu bảng tính và mô phỏng được ghi trong [ADR-0003: Cấu hình Dynamic Batching cho LLM Serving Gateway](../adr/0003-cau-hinh-dynamic-batching.md).

@@ -1,18 +1,17 @@
-# Lab 2: Static Structural Modeling — Designing Modular & Layered Architectures with PlantUML
+# Lab 2: Static Structural Modeling - Designing Modular & Layered Architectures with PlantUML
 
-- **Sinh viên thực hiện:** Nguyễn Quang Trường — MSSV: 29212730635
-- **Môn học:** CMU-SE 403 — Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
-- **Tài liệu gốc:** `LAB2_IMRS_Architecture_Design.docx`
+- Sinh viên thực hiện: Nguyễn Quang Trường (MSSV: 29212730635)
+- Môn học: CMU-SE 403 - Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
 
 ## 1. Tổng quan thiết kế cấu trúc tĩnh
 
-Ở Lab 2, kiến trúc tĩnh của IMRS được tổ chức rõ giữa phía trình duyệt (`IMRS Web Client`) và phía máy chủ ứng dụng (`IMRS Application Server`), ánh xạ luồng tương tác web theo mẫu MVC và thiết kế mô hình dữ liệu quan hệ gồm `Patient`, `MedicalRecord` và `AILog`. Góc nhìn phân lớp tách thành năm lớp trách nhiệm: Client View, Controller Layer, Domain Service Layer, Persistence Adapter Layer và Data Store Layer, bảo đảm phụ thuộc một chiều từ trên xuống dưới.
+Ở Lab 2, cấu trúc tĩnh của IMRS được tổ chức lại xung quanh góc nhìn C4 Container, tách rõ phía trình duyệt (`IMRS Web Client`) với phía máy chủ ứng dụng (`IMRS Application Server`), ánh xạ luồng web theo mẫu MVC và giữ mô hình dữ liệu quan hệ gồm `Patient`, `MedicalRecord` và `AILog`. Góc nhìn phân lớp gồm năm lớp trách nhiệm: Client View, Controller Layer, Domain Service Layer, Persistence Adapter Layer và Data Store Layer, giữ nguyên tắc phụ thuộc một chiều từ trên xuống dưới.
 
 ## 2. Sơ đồ Container (C4 Container Model)
 
 ![IMRS C4 Container Model](../assets/lab2/image1.png)
 
-Bác sĩ (`Clinician`) nằm ngoài ranh giới hệ thống và tương tác qua trình duyệt. Máy chủ ứng dụng chứa bộ điều phối giao diện, bộ tiếp nhận đầu vào giọng nói, các dịch vụ nghiệp vụ (`RecordParser`, `PIIRedactor`, `QueryOrchestrator`) và hai bộ kết nối dữ liệu. `PostgreSQL` lưu hồ sơ bệnh nhân và nhật ký AI, còn `Qdrant` phục vụ tìm kiếm tương đồng vector.
+Bác sĩ (`Clinician`) nằm ngoài ranh giới hệ thống và sử dụng trình duyệt để thao tác. Máy chủ ứng dụng chứa bộ điều phối giao diện, đầu vào giọng nói, các dịch vụ xử lý nghiệp vụ (`RecordParser`, `PIIRedactor`, `QueryOrchestrator`) cùng các bộ kết nối cơ sở dữ liệu. `PostgreSQL` dùng để lưu hồ sơ bệnh nhân và nhật ký AI, còn `Qdrant` xử lý tìm kiếm tương đồng vector.
 
 ```plantuml
 @startuml
@@ -37,7 +36,7 @@ server --> qdrant : Similarity search\ngRPC
 
 ![IMRS Five Responsibility Layers](../assets/lab2/image2.png)
 
-Việc tách lớp giao diện phía client (`WebView`, `SpeechInterface`) khỏi `WebUIController` trên máy chủ giúp ranh giới mạng rõ ràng hơn so với cách gộp chung 4 lớp. Mọi đường phụ thuộc giữa các lớp đều đi theo chiều từ trên xuống (`-down->`), không có phụ thuộc ngược từ tầng lưu trữ lên tầng nghiệp vụ hay giao diện.
+Việc tách lớp giao diện phía client (`WebView`, `SpeechInterface`) khỏi `WebUIController` ở máy chủ giúp ranh giới truyền thông rõ ràng hơn so với cách gộp 4 lớp ban đầu. Toàn bộ đường phụ thuộc giữa các lớp đi một chiều từ trên xuống (`-down->`), không có phụ thuộc ngược từ tầng lưu trữ lên tầng nghiệp vụ hay giao diện.
 
 ```plantuml
 @startuml
@@ -80,13 +79,13 @@ VecDB -down-> QD : gRPC
 @enduml
 ```
 
-## 4. Luồng MVC Client–Server và sơ đồ lớp RecordParser (Class Diagram)
+## 4. Luồng MVC Client-Server và sơ đồ lớp RecordParser
 
-### 4.1. Luồng MVC Client–Server
+### 4.1. Luồng MVC Client-Server
 
 ![IMRS MVC Client Server Flow](../assets/lab2/image3.png)
 
-`WebView` chỉ chịu trách nhiệm thu thập dữ liệu nhập và hiển thị kết quả. `WebUIController` nhận yêu cầu qua HTTPS rồi điều phối sang `RecordParser` hoặc `QueryOrchestrator`. Cả hai dịch vụ đều gọi `PIIRedactor` để che giấu dữ liệu nhạy cảm trước khi xử lý tiếp, sau đó mới đọc/ghi dữ liệu thông qua `RelationalDBConnector` và `VectorDBConnector`.
+`WebView` chỉ thu thập dữ liệu nhập và hiển thị kết quả. `WebUIController` nhận yêu cầu HTTPS và chuyển hướng sang `RecordParser` hoặc `QueryOrchestrator`. Hai dịch vụ này đều gọi `PIIRedactor` để che giấu thông tin nhạy cảm trước khi xử lý tiếp, sau đó mới thao tác với `PostgreSQL` hoặc `Qdrant` qua tầng adapter. Trình duyệt không bao giờ gọi trực tiếp cơ sở dữ liệu.
 
 ```plantuml
 @startuml
@@ -116,9 +115,9 @@ VecDB -down-> QD : gRPC
 @enduml
 ```
 
-### 4.2. Sơ đồ lớp tĩnh của module RecordParser (bổ sung chuẩn hóa cho chuỗi Lab)
+### 4.2. Sơ đồ lớp tĩnh của module RecordParser (Class Diagram)
 
-Để giữ liên kết đầy đủ với yêu cầu Nhiệm vụ 2 của Lab 2 trong giáo trình, sơ đồ lớp dưới đây mở rộng cấu trúc `RecordParser` với giao diện trừu tượng `ITextExtractor`, lớp dữ liệu `PatientRecord`, lớp kết quả `MedicalEntities` và bộ lọc `PIIRedactor`.
+Sơ đồ lớp dưới đây chi tiết hóa module xử lý bệnh án `RecordParser` với giao diện `ITextExtractor`, lớp thực thi `OcrPdfExtractor`, lớp dữ liệu `PatientRecord`, bộ lọc `PIIRedactor` và kết quả trích xuất `MedicalEntities`.
 
 ![Record Parser Class Model](../assets/lab2/record_parser_class.png)
 
@@ -185,7 +184,7 @@ RecordParser -down-> MedicalEntities : creates
 
 ![Patient, MedicalRecord and AILog Data Model](../assets/lab2/image4.png)
 
-Một `Patient` có thể sở hữu từ 0 đến nhiều `MedicalRecord` (`1` đến `0..*`), mỗi bệnh án bắt buộc gắn khóa ngoại `patient_id`. `AILog` lưu dấu vết mọi truy vấn AI kèm `ttft_ms` và cờ `is_degraded`; trường `record_id` cho phép `NULL` vì bác sĩ có thể hỏi phác đồ chung không gắn với một hồ sơ bệnh nhân cụ thể.
+Một `Patient` có thể có từ 0 đến nhiều `MedicalRecord` (`1` đến `0..*`), mỗi bệnh án bắt buộc có khóa ngoại `patient_id`. Bảng `AILog` lưu dấu vết mọi truy vấn AI kèm thời gian phản hồi `ttft_ms` và cờ `is_degraded`; trường `record_id` có thể để `NULL` trong trường hợp bác sĩ hỏi phác đồ chung không gắn với một bệnh án cụ thể.
 
 ```plantuml
 @startuml
@@ -235,13 +234,13 @@ note right of ailog : record_id may be NULL
 | Ký hiệu đường nối | Tên quan hệ | Ý nghĩa trong các sơ đồ Lab 2 |
 | --- | --- | --- |
 | `-->` / `-down->` | Association / Dependency có hướng | Thành phần nguồn gọi hoặc phụ thuộc một chiều vào thành phần đích theo đúng ranh giới phân lớp. |
-| `..>` | Dependency (Phụ thuộc tạm thời) | Một lớp sử dụng lớp khác làm tham số hoặc dịch vụ hỗ trợ trong phạm vi phương thức (ví dụ `RecordParser` dùng `PatientRecord`). |
-| `..\|>` | Realization (Hiện thực hóa giao diện) | Lớp cụ thể (`OcrPdfExtractor`) hiện thực hợp đồng phương thức do giao diện (`ITextExtractor`) quy định. |
-| `\|\|--o{` | One-to-Zero-or-Many | Một bản ghi ở bảng cha liên kết với 0 hoặc nhiều bản ghi ở bảng con (`Patient` -> `MedicalRecord`). |
-| `\|o--o{` | Zero-or-One-to-Zero-or-Many | Khóa ngoại có thể `NULL`, một bản ghi ở bảng con có thể không trỏ tới bảng cha (`MedicalRecord` -> `AILog`). |
+| `..>` | Dependency (Phụ thuộc tạm thời) | Một lớp dùng lớp khác như tham số hoặc dịch vụ hỗ trợ trong phương thức (ví dụ `RecordParser` dùng `PatientRecord`). |
+| `..\|>` | Realization (Hiện thực hóa giao diện) | Lớp cụ thể (`OcrPdfExtractor`) hiện thực các phương thức do giao diện (`ITextExtractor`) quy định. |
+| `\|\|--o{` | One-to-Zero-or-Many | Một bản ghi bảng cha liên kết với 0 hoặc nhiều bản ghi bảng con (`Patient` -> `MedicalRecord`). |
+| `\|o--o{` | Zero-or-One-to-Zero-or-Many | Khóa ngoại có thể `NULL`, bản ghi bảng con không bắt buộc trỏ tới bảng cha (`MedicalRecord` -> `AILog`). |
 
 ## 7. Giải trình tác động của kiến trúc tĩnh đến tính dễ bảo trì (Modifiability)
 
-Cấu trúc phân lớp một chiều giúp khoanh vùng phạm vi thay đổi mỗi khi yêu cầu nghiệp vụ hoặc công nghệ phát sinh điều chỉnh. Khi bệnh viện muốn đổi giao diện web hoặc thêm kênh nhập liệu bằng giọng nói, thay đổi chỉ tập trung ở tầng `Client` và `WebUIController`, không ảnh hưởng tới logic bóc tách bệnh án trong `RecordParser` hay luồng tìm kiếm của `QueryOrchestrator`. Nhờ các thành phần nghiệp vụ không làm việc trực tiếp với chi tiết truy vấn SQL hay giao thức gRPC, mã nguồn nghiệp vụ giữ được tính độc lập cao và dễ viết kiểm thử đơn vị.
+Cách tổ chức phân lớp một chiều giúp khoanh vùng rõ phạm vi ảnh hưởng mỗi khi có thay đổi về giao diện hoặc công nghệ. Nếu bệnh viện muốn sửa giao diện web hay thêm cách nhập liệu mới, phần chỉnh sửa chỉ gói gọn ở phía `Client` và `WebUIController`, không đụng tới logic bóc tách bệnh án trong `RecordParser` hay luồng điều phối truy vấn trong `QueryOrchestrator`. Nhờ mã nghiệp vụ không gắn trực tiếp vào câu lệnh SQL hay chi tiết giao thức gRPC, nhóm phát triển dễ tách riêng để viết kiểm thử đơn vị hơn.
 
-Tầng `Persistence Adapter Layer` cùng giao diện `ITextExtractor` đóng vai trò lớp đệm bảo vệ phần lõi khỏi các thay đổi hạ tầng. Trong thực tế vận hành AI, bệnh viện có thể nâng cấp bộ OCR, chuyển đổi thư viện trích xuất NER, hoặc đổi kho vector từ Qdrant sang pgvector nếu quy mô thay đổi. Khi đó, đội phát triển chỉ cần thay lớp triển khai ở tầng adapter hoặc extractor mà giữ nguyên hợp đồng giao tiếp với `Domain Service Layer`, giảm rõ rệt rủi ro gây lỗi dây chuyền trong thời hạn 4 tháng của dự án.
+Bên dưới tầng nghiệp vụ, hai lớp `RelationalDBConnector` và `VectorDBConnector` cùng giao diện `ITextExtractor` tạo ra lớp đệm với hạ tầng lưu trữ và bộ OCR. Trong quá trình vận hành, nếu bệnh viện muốn đổi công cụ nhận dạng chữ viết, thay thư viện trích xuất NER hoặc chuyển kho vector từ Qdrant sang công cụ khác, ta chỉ cần viết lại lớp triển khai ở tầng adapter mà vẫn giữ nguyên phần gọi từ `Domain Service Layer`. Điều này giúp giảm rủi ro phát sinh lỗi dây chuyền và dễ giữ đúng tiến độ 4 tháng của dự án.

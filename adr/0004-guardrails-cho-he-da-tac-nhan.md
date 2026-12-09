@@ -6,47 +6,39 @@ Accepted (2026-12-09)
 
 ## Context
 
-Tính năng mở rộng "Trợ lý hành chính lâm sàng đa tác nhân" (CAAN) của IMRS sử dụng một `OrchestratorAgent` điều phối 4 agent chuyên biệt (`SummaryAgent`, `DrugInteractionAgent`, `SchedulingAgent`, `DataAnalysisAgent`) cùng bộ nhớ trạng thái `Redis`. Quá trình đánh giá kiến trúc theo ATAM rút gọn ở Lab 6 chỉ ra 4 chủ đề rủi ro nghiêm trọng (`RT-01` đến `RT-04`):
+Tính năng mở rộng "Trợ lý hành chính lâm sàng đa tác nhân" (CAAN) của IMRS sử dụng `OrchestratorAgent` để điều phối bốn agent con (`SummaryAgent`, `DrugInteractionAgent`, `SchedulingAgent`, `DataAnalysisAgent`) cùng bộ nhớ trạng thái `Redis`. Quá trình đánh giá theo phương pháp ATAM rút gọn ở Lab 6 chỉ ra bốn nhóm rủi ro nghiêm trọng (`RT-01` đến `RT-04`): vòng lặp ReAct không có điều kiện dừng cứng dễ làm treo và tràn 24GB VRAM trên 1 GPU RTX 4090 (`TC02`, `QA01`); văn bản RAG nối nguyên văn vào prompt tạo lỗ hổng Indirect Prompt Injection (`QA02`, `TC03`); `CodeExecutionTool` chạy mã Python trực tiếp bằng tài khoản backend tạo lỗ hổng RCE; và `SchedulingAgent` ghi thẳng lịch khám vào HIS không qua bác sĩ duyệt trong khi `Redis` dùng khóa phẳng `task:<id>` dễ đọc chéo giữa các phiên.
 
-- Vòng lặp ReAct không có giới hạn cứng dễ gây treo và tràn 24GB VRAM trên 1 GPU RTX 4090 duy nhất (`TC02`, `QA01`).
-- Tài liệu RAG đưa nguyên văn vào prompt tạo lỗ hổng Indirect Prompt Injection (`QA02`, `TC03`).
-- `CodeExecutionTool` chạy mã Python trực tiếp bằng tài khoản backend tạo lỗ hổng RCE đe dọa toàn bộ hệ thống bệnh viện (`QA02`, `TC03`).
-- `SchedulingAgent` tự ý ghi lịch khám trực tiếp vào HIS thiếu xác nhận bác sĩ và `Redis` dùng khóa phẳng `task:<id>` gây nguy cơ rò rỉ dữ liệu giữa các phiên.
-
-Mọi giải pháp bảo vệ phải khả thi trong hạ tầng on-premise của bệnh viện (`TC01`), không gọi dịch vụ đám mây (`TC03`), không vượt ngân sách 15.000 USD (`BC01`) và kịp tiến độ 4 tháng (`BC02`).
+Giải pháp bảo vệ phải triển khai hoàn toàn trong mạng nội bộ bệnh viện (`TC01`, `TC03`), nằm trong ngân sách 15.000 USD (`BC01`) và kịp tiến độ 4 tháng (`BC02`).
 
 ## Decision
 
-Áp dụng mô hình **Guardrails xác định ở tầng hạ tầng và mã điều phối (Defense-in-Depth)** thay vì chỉ dựa vào lời dặn trong prompt, bao gồm 4 trụ cột bắt buộc:
+Áp dụng mô hình **Guardrails xác định ở tầng hạ tầng và mã điều phối** thay vì chỉ dựa vào lời dặn trong prompt, gồm 4 lớp bảo vệ bắt buộc:
 
-1. **Execution Governor:** Bọc ngoài `OrchestratorAgent` bằng máy trạng thái có ngưỡng cứng: `MAX_GOVERNOR_LOOPS = 6`, `MAX_TOKEN_BUDGET = 8000`, `GLOBAL_TIMEOUT_S = 25`, `MAX_TOOL_RETRIES = 2` (có exponential backoff), ngắt ngay nếu lặp công cụ lỗi giống hệt nhau 2 lần, chuyển trạng thái `FAILED` có thông báo rõ ràng.
-2. **Container Sandbox cho `CodeExecutionTool`:** Mọi đoạn mã Python do `DataAnalysisAgent` sinh ra phải chạy trong container độc lập ngắn hạn (`--user sandbox`, `--network none`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=32m`, `--memory=256m`, `--cpus=0.5`, `--pids-limit=32`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `timeout 5s`). Đầu vào chỉ nhận chỉ số xét nghiệm dạng JSON đã khử PII qua `stdin`.
-3. **Human-in-the-loop (HITL) cho mọi hành động ghi:** Tước quyền ghi trực tiếp của `SchedulingAgent`; agent chỉ tạo bản nháp `DraftProposal` đẩy vào `ApprovalQueue`. Hành động ghi vào HIS chỉ thực thi sau khi bác sĩ xác nhận từ giao diện web với phiên JWT và `approval_token` dùng một lần.
-4. **Least Privilege, Scoped State và Audit Trail:** `ToolProxy` tiêm cứng `doctor_id`/`patient_id` từ phiên máy chủ (không lấy từ tham số LLM sinh); tách khóa `Redis` thành `caan:{doctor_id}:{patient_id}:{session_id}:{step}` có `TTL = 15 phút`; đóng gói dữ liệu RAG là đầu vào không tin cậy; lưu vết 100% lời gọi công cụ và quyết định duyệt vào bảng `AuditLog` trên `PostgreSQL`.
+1. **Execution Governor:** Bọc ngoài `OrchestratorAgent` bằng máy trạng thái có ngưỡng cứng `MAX_GOVERNOR_LOOPS = 6`, `MAX_TOKEN_BUDGET = 8000`, `GLOBAL_TIMEOUT_S = 25`, `MAX_TOOL_RETRIES = 2` (có exponential backoff), ngắt sớm nếu lặp cùng một công cụ lỗi 2 lần liên tiếp và chuyển sang `FAILED` kèm thông báo rõ cho bác sĩ.
+2. **Container Sandbox cho `CodeExecutionTool`:** Mọi đoạn mã Python do `DataAnalysisAgent` sinh ra phải chạy trong container tạm cô lập (`--user sandbox`, `--network none`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=32m`, `--memory=256m`, `--cpus=0.5`, `--pids-limit=32`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `timeout 5s`), chỉ nhận dữ liệu xét nghiệm JSON đã khử PII qua `stdin`.
+3. **Human-in-the-loop (HITL) cho hành động ghi:** Tước quyền ghi trực tiếp của `SchedulingAgent`; agent chỉ tạo đề xuất `DraftProposal` đẩy vào `ApprovalQueue`. Lệnh ghi sang HIS chỉ chạy sau khi bác sĩ xác nhận từ giao diện web với JWT và `approval_token` dùng một lần.
+4. **Least Privilege, Scoped State và Audit Trail:** `ToolProxy` tiêm cứng `doctor_id` và `patient_id` từ phiên máy chủ (không lấy từ tham số LLM); đổi khóa `Redis` sang `caan:{doctor_id}:{patient_id}:{session_id}:{step}` với `TTL = 15 phút`; đánh dấu dữ liệu RAG là nguồn không tin cậy; lưu 100% lời gọi công cụ và thao tác duyệt vào `AuditLog` trên `PostgreSQL`.
 
 ## Alternatives Considered
 
-1. **Chỉ tăng cường phòng thủ bằng Prompt Engineering (System Prompt Guardrails):**
-   - *Lý do loại bỏ:* LLM hoạt động theo xác suất và không tách biệt giữa kênh chỉ dẫn và kênh dữ liệu. Indirect Prompt Injection vẫn có thể vượt qua câu dặn dò trong prompt, đồng thời prompt không thể cưỡng chế giới hạn RAM/CPU, ngắt kết nối mạng hay bảo vệ tệp `.env` trên hệ điều hành.
-2. **Dùng dịch vụ kiểm duyệt/sandbox thương mại trên đám mây (ví dụ E2B Cloud, OpenAI Moderation API):**
-   - *Lý do loại bỏ:* Vi phạm trực tiếp ràng buộc `TC01` và `TC03` vì phải gửi dữ liệu xét nghiệm, văn bản bệnh án và prompt ra ngoài mạng nội bộ bệnh viện; đồng thời phát sinh chi phí thuê bao hàng tháng ảnh hưởng đến `BC01`.
-3. **Loại bỏ hoàn toàn `DataAnalysisAgent` và `SchedulingAgent` để tránh rủi ro:**
-   - *Lý do loại bỏ:* Làm mất phần lớn giá trị tự động hóa hành chính lâm sàng mà bệnh viện kỳ vọng ở phân hệ CAAN, trong khi các rủi ro hoàn toàn kiểm soát được bằng Docker sandbox nội bộ và luồng xác nhận HITL gọn nhẹ.
+1. **Chỉ phòng thủ bằng Prompt Engineering (System Prompt Guardrails):** Loại bỏ vì LLM vận hành theo xác suất và không tách biệt giữa kênh chỉ dẫn với kênh dữ liệu. Indirect Prompt Injection vẫn có thể vượt qua câu dặn dò, đồng thời prompt không thể cưỡng chế giới hạn RAM/CPU, ngắt mạng hay bảo vệ tệp `.env` ở mức hệ điều hành.
+2. **Dùng dịch vụ kiểm duyệt hoặc sandbox trên đám mây (E2B Cloud, OpenAI Moderation API):** Loại bỏ vì vi phạm trực tiếp ràng buộc `TC01` và `TC03` khi phải đẩy dữ liệu xét nghiệm, văn bản bệnh án và prompt ra ngoài mạng bệnh viện, lại tốn thêm chi phí hàng tháng (`BC01`).
+3. **Bỏ hẳn `DataAnalysisAgent` và `SchedulingAgent` để tránh rủi ro:** Loại bỏ vì làm mất phần lớn giá trị hỗ trợ hành chính lâm sàng mà bệnh viện kỳ vọng ở CAAN, trong khi các rủi ro đều kiểm soát được bằng Docker sandbox nội bộ và luồng xác nhận HITL gọn nhẹ.
 
 ## Consequences
 
 ### Hệ quả tích cực
 
-- Triệt tiêu lỗ hổng RCE trên máy chủ ứng dụng và cô lập hoàn toàn mã thực thi khỏi mạng nội bộ cũng như tệp cấu hình.
-- Ngăn chặn vòng lặp vô hạn làm cạn kiệt 24GB VRAM của RTX 4090, bảo vệ độ trễ cho các bác sĩ đang tra cứu RAG.
-- Đảm bảo an toàn lâm sàng tuyệt đối với thao tác ghi lịch nhờ bác sĩ là người ra quyết định cuối cùng, kèm đầy đủ dấu vết kiểm toán cho đợt đánh giá chuẩn quốc tế.
+- Ngăn chặn lỗ hổng RCE trên máy chủ ứng dụng, cô lập hoàn toàn mã thực thi khỏi mạng nội bộ và tệp cấu hình.
+- Ngăn vòng lặp vô hạn chiếm cạn 24GB VRAM của RTX 4090, bảo vệ độ trễ cho các bác sĩ đang tra cứu RAG.
+- Giữ an toàn lâm sàng đối với việc đặt lịch nhờ bác sĩ là người xác nhận cuối cùng, có đầy đủ nhật ký kiểm toán phục vụ đợt đánh giá chuẩn quốc tế.
 
-### Hệ quả tiêu cực và rủi ro (phân tích bổ sung)
+### Hệ quả tiêu cực và rủi ro
 
-- **Tăng độ trễ khởi tạo ở `CodeExecutionTool` và thêm thao tác thủ công cho bác sĩ:** Khởi chạy container sandbox mỗi lần phân tích tốn thêm khoảng 200–500 ms (nếu không duy trì pool container ấm), còn bước HITL buộc bác sĩ phải bấm xác nhận thêm 1 lần cho mỗi đề xuất lịch hẹn.
-- **Rủi ro cấu hình sai hoặc bảo trì ảnh container sandbox:** Đội CNTT bệnh viện cần giữ cấu hình Docker daemon an toàn (rootless Docker hoặc hạn chế quyền socket Docker đối với tiến trình ứng dụng) và cập nhật định kỳ ảnh nền `python:3.12-alpine` nội bộ để tránh lỗ hổng bảo mật mới ở tầng nhân/runtime.
+- Khởi tạo container sandbox cho mỗi lần phân tích chỉ số tốn thêm khoảng 200-500 ms (nếu chưa duy trì container ấm), và bước HITL khiến bác sĩ phải bấm xác nhận thêm 1 lần cho mỗi đề xuất lịch hẹn.
+- Đội CNTT bệnh viện cần bảo mật quyền truy cập Docker daemon (dùng rootless Docker hoặc giới hạn quyền socket Docker cho tiến trình ứng dụng) và cập nhật định kỳ ảnh nền `python:3.12-alpine` nội bộ.
 
 ### Việc cần làm tiếp theo
 
-- Tích hợp kiểm thử đỏ (red-team automated test) cho 4 kịch bản `(H, H)` vào quy trình kiểm thử trước khi nghiệm thu lâm sàng tháng thứ 4.
-- Nghiên cứu duy trì một pool nhỏ (2–3 container ấm đã khởi động sẵn nhưng không có mạng) nếu kiểm thử tải cho thấy thời gian cold-start của sandbox ảnh hưởng trải nghiệm bác sĩ.
+- Bổ sung bộ kiểm thử an toàn cho cả 4 kịch bản `(H, H)` vào quy trình nghiệm thu lâm sàng tháng thứ 4.
+- Cân nhắc duy trì 2-3 container ấm không mạng nếu kiểm thử tải cho thấy thời gian cold-start của sandbox gây cảm giác chậm cho bác sĩ.

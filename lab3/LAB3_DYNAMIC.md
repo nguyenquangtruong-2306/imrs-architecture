@@ -1,18 +1,18 @@
-# Lab 3: Runtime and Dynamic Behavior Modeling — Component & Connector (C&C) Views
+# Lab 3: Runtime and Dynamic Behavior Modeling - Component & Connector (C&C) Views
 
-- **Sinh viên thực hiện:** Nguyễn Quang Trường — MSSV: 29212730635
-- **Môn học:** CMU-SE 403 — Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
-- **Hệ thống mục tiêu:** Intelligent Medical Record System (IMRS)
+- Sinh viên thực hiện: Nguyễn Quang Trường (MSSV: 29212730635)
+- Môn học: CMU-SE 403 - Kiến trúc và Thiết kế Phần mềm (Tích hợp AI/ML)
+- Hệ thống: Intelligent Medical Record System (IMRS)
 
-## 1. Mục tiêu và bối cảnh xử lý runtime
+## 1. Bối cảnh xử lý runtime
 
-Trong quá trình khám bệnh, bác sĩ thường ghi âm lời dặn hoặc nhận định lâm sàng để hệ thống tự động chuyển giọng nói thành văn bản (Speech-to-Text bằng Whisper) và lưu vào hồ sơ bệnh án. Một tệp âm thanh kéo dài vài phút cần từ vài giây đến hơn một chục giây để giải mã trên máy chủ nội bộ. Nếu xử lý đồng bộ trực tiếp trong luồng HTTP, kết nối của bác sĩ sẽ bị treo chờ, làm nghẽn luồng xử lý của máy chủ web khi có nhiều người dùng cùng lúc.
+Trong thực tế khám bệnh, bác sĩ thường ghi âm lời dặn hoặc nhận định lâm sàng để hệ thống tự chuyển giọng nói thành văn bản (Speech-to-Text bằng Whisper) rồi lưu vào hồ sơ bệnh án. Một tệp ghi âm dài vài phút thường cần từ vài giây đến hơn chục giây để giải mã trên máy chủ nội bộ. Nếu xử lý đồng bộ ngay trên kết nối HTTP tải tệp, trình duyệt của bác sĩ sẽ bị đứng chờ và luồng xử lý trên máy chủ web dễ bị chiếm giữ kéo dài khi có nhiều người tải lên cùng lúc.
 
-Lab 3 mô hình hóa góc nhìn động ở trạng thái runtime bằng hai sơ đồ: Component & Connector (C&C) View cho thấy các tiến trình chạy thực tế, cổng giao tiếp (Ports) và giao thức đầu nối (Connectors); Sequence Diagram mô tả chi tiết luồng xử lý bất đồng bộ qua hàng đợi `RabbitMQ`.
+Bài Lab 3 mô hình hóa trạng thái chạy thực tế (runtime) bằng hai góc nhìn: sơ đồ Component & Connector (C&C View) thể hiện rõ các tiến trình chạy độc lập, cổng giao tiếp (Ports) và giao thức đầu nối (Connectors); và sơ đồ tuần tự (Sequence Diagram) mô tả luồng tải tệp và giải mã bất đồng bộ qua hàng đợi `RabbitMQ`.
 
-## 2. Nhiệm vụ 1: Sơ đồ cấu phần và đầu nối (C&C View)
+## 2. Sơ đồ cấu phần và đầu nối (C&C View)
 
-### 2.1. Sơ đồ C&C View (Runtime Architecture)
+### 2.1. Sơ đồ C&C View trạng thái runtime
 
 ![IMRS Runtime Component and Connector View](../assets/lab3/lab3_cc_view.png)
 
@@ -73,17 +73,17 @@ endlegend
 @enduml
 ```
 
-### 2.3. Giải thích Ports và Connectors
+### 2.3. Mô tả các Ports và Connectors
 
 | Cấu phần (Component) | Cổng (Port) | Đầu nối & Giao thức (Connector) | Vai trò ở thời điểm chạy |
 | --- | --- | --- | --- |
-| `WebClient` -> `APIGateway` | `P1` -> `P2` | HTTP/REST over TLS 1.3 | Tiếp nhận tệp âm thanh `.wav`/`.mp3`, xác thực JWT, kiểm tra kích thước và trả ngay mã `202 Accepted` kèm `job_id`. |
-| `APIGateway` -> `MessageQueue` | `P3` -> `P5` | AMQP 0-9-1 (Publisher Confirms) | Đẩy thông điệp `audio_uploaded` (chứa `job_id`, `patient_id`, đường dẫn tệp nội bộ) vào exchange bền vững để tránh mất việc nếu broker khởi động lại. |
-| `MessageQueue` -> `TranscriptionWorker` | `P6` -> `P7` | AMQP 0-9-1 (`prefetch=1`, Manual ACK) | Giao từng tác vụ cho worker rảnh; chỉ gửi `ACK` sau khi lưu DB thành công để không làm rơi bản ghi âm khi worker lỗi giữa chừng. |
-| `TranscriptionWorker` -> `Database` | `P8` -> `P9` | TCP 5432 / PostgreSQL Wire (SQL) | Ghi nội dung văn bản đã giải mã vào `MedicalRecord` và cập nhật trạng thái công việc thành `COMPLETED`. |
-| `APIGateway` -> `Database` | `P4` -> `P9` | TCP 5432 / PostgreSQL Wire (SQL) | Cho phép bác sĩ kiểm tra trạng thái xử lý (`PENDING`, `PROCESSING`, `COMPLETED`) mà không chặn luồng tải tệp. |
+| `WebClient` -> `APIGateway` | `P1` -> `P2` | HTTP/REST over TLS 1.3 | Tiếp nhận tệp âm thanh `.wav`/`.mp3`, kiểm tra JWT và kích thước tệp, rồi trả ngay mã `202 Accepted` kèm `job_id`. |
+| `APIGateway` -> `MessageQueue` | `P3` -> `P5` | AMQP 0-9-1 (Publisher Confirms) | Đẩy sự kiện `audio_uploaded` (gồm `job_id`, `patient_id`, đường dẫn tệp nội bộ) vào exchange bền vững để tránh mất việc khi broker khởi động lại. |
+| `MessageQueue` -> `TranscriptionWorker` | `P6` -> `P7` | AMQP 0-9-1 (`prefetch=1`, Manual ACK) | Giao từng tác vụ cho worker rảnh; worker chỉ gửi `ACK` sau khi lưu vào DB xong để không rơi bản ghi âm nếu tiến trình lỗi giữa chừng. |
+| `TranscriptionWorker` -> `Database` | `P8` -> `P9` | TCP 5432 / PostgreSQL Wire (SQL) | Ghi nội dung văn bản đã chuyển đổi vào `MedicalRecord` và cập nhật trạng thái công việc thành `COMPLETED`. |
+| `APIGateway` -> `Database` | `P4` -> `P9` | TCP 5432 / PostgreSQL Wire (SQL) | Cho phép giao diện kiểm tra tiến độ (`PENDING`, `PROCESSING`, `COMPLETED`) tách biệt với luồng tải tệp. |
 
-## 3. Nhiệm vụ 2: Sơ đồ tuần tự xử lý bất đồng bộ (Sequence Diagram)
+## 3. Sơ đồ tuần tự xử lý bất đồng bộ (Sequence Diagram)
 
 ### 3.1. Sơ đồ tuần tự hoàn chỉnh
 
@@ -161,36 +161,37 @@ deactivate Worker
 
 | Ký hiệu | Ý nghĩa |
 | --- | --- |
-| Đường mũi tên nét liền (`->`) | Lời gọi đồng bộ hoặc sự kiện gửi đi từ thành phần khởi phát. |
+| Đường mũi tên nét liền (`->`) | Lời gọi đồng bộ hoặc thông điệp gửi đi từ thành phần khởi phát. |
 | Đường mũi tên nét đứt (`-->`) | Thông điệp phản hồi (return message) hoặc tín hiệu xác nhận (`202 Accepted`, `ACK`/`NACK`). |
-| Thanh hình chữ nhật dọc (`activate`/`deactivate`) | Khoảng thời gian thành phần đang giữ luồng thực thi cho yêu cầu tương ứng. |
-| Khối `alt ... else ... end` | Nhánh rẽ xử lý kịch bản thành công và kịch bản lỗi (đẩy về Dead-Letter Queue để không mất dấu sự cố). |
+| Thanh chữ nhật dọc (`activate`/`deactivate`) | Khoảng thời gian thành phần đang giữ luồng thực thi cho yêu cầu tương ứng. |
+| Khối `alt ... else ... end` | Rẽ nhánh giữa trường hợp giải mã thành công và trường hợp lỗi (chuyển sang Dead-Letter Queue). |
 
-## 4. Bản phân tích độ trễ runtime (Performance Analysis)
+## 4. Phân tích độ trễ runtime (Performance Analysis)
 
-### 4.1. Vấn đề của cơ chế đồng bộ (Synchronous REST)
+### 4.1. Hạn chế của cơ chế đồng bộ (Synchronous REST)
 
-Nếu bác sĩ tải tệp âm thanh lời dặn qua một API đồng bộ `POST /audio/transcribe` và máy chủ chờ chạy xong mô hình Whisper STT rồi mới trả kết quả `200 OK`, toàn bộ chuỗi xử lý nằm trên cùng một kết nối HTTP. Với mô hình Whisper chạy trên phần cứng nội bộ dùng chung (1 GPU RTX 4090 phục vụ đồng thời nhiều tác vụ AI khác, theo `TC02`), thời gian giải mã một đoạn ghi âm dài 2–3 phút có thể mất từ 4 đến 15 giây tùy độ dài và tải hiện thời.
+Nếu bác sĩ tải tệp ghi âm qua một API đồng bộ `POST /audio/transcribe` và máy chủ chờ Whisper giải mã xong mới trả `200 OK`, toàn bộ công việc nằm gọn trong cùng một kết nối HTTP. Trên máy chủ nội bộ chỉ có 1 GPU RTX 4090 dùng chung cho nhiều tác vụ AI (`TC02`), thời gian giải mã một đoạn ghi âm dài 2-3 phút có thể mất từ 4 đến 15 giây tùy độ dài và tải hiện tại.
 
-Điểm nghẽn nghiêm trọng nhất của cách làm đồng bộ là hiện tượng **Blocked Threads** (luồng bị giữ chặt để chờ I/O hoặc tác vụ tính toán nặng). Mỗi yêu cầu tải tệp chiếm trọn một worker thread hoặc một kết nối mạng ở `APIGateway` và tầng ứng dụng trong suốt thời gian suy luận. Trong giờ cao điểm có 100 kết nối đồng thời (`QA01`), chỉ cần 20–30 bác sĩ cùng gửi tệp âm thanh, nhóm luồng xử lý của máy chủ web sẽ nhanh chóng cạn kiệt. Lúc đó, ngay cả các thao tác nhẹ như mở hồ sơ bệnh nhân (`UC06`) hay tra cứu phác đồ (`UC03`) cũng bị xếp hàng chờ mở kết nối, kéo độ trễ toàn hệ thống vượt xa ngưỡng 1,5 giây và dễ phát sinh lỗi `504 Gateway Timeout`.
+Điểm nghẽn dễ thấy nhất của cách làm này là tình trạng **Blocked Threads** (luồng bị giữ chặt chờ tác vụ nặng). Mỗi lần tải tệp sẽ chiếm một worker thread và một kết nối mạng ở `APIGateway` trong suốt thời gian chạy STT. Khi bệnh viện vào giờ cao điểm với 100 kết nối đồng thời (`QA01`), chỉ cần vài chục bác sĩ cùng tải tệp âm thanh thì thread pool của máy chủ web sẽ sớm cạn kiệt. Lúc đó, ngay cả các thao tác nhẹ như mở hồ sơ bệnh nhân (`UC06`) hay tra cứu phác đồ (`UC03`) cũng bị xếp hàng chờ mở kết nối, đẩy độ trễ vượt xa ngưỡng 1,5 giây và dễ phát sinh lỗi `504 Gateway Timeout`.
 
-### 4.2. Cơ chế cải thiện độ trễ bằng hàng đợi bất đồng bộ (Asynchronous Queue)
+### 4.2. Cải thiện độ trễ bằng hàng đợi bất đồng bộ (Asynchronous Queue)
 
-Khi chèn `MessageQueue` (`RabbitMQ`) vào giữa `APIGateway` và `TranscriptionWorker`, hệ thống tách rõ hai thời gian khác nhau: **thời gian phản hồi giao diện (Response Time)** mà bác sĩ cảm nhận trực tiếp và **tổng thời gian hoàn tất tác vụ (End-to-End Processing Time)**.
+Khi đặt `MessageQueue` (`RabbitMQ`) ở giữa `APIGateway` và `TranscriptionWorker`, hệ thống tách riêng **thời gian phản hồi giao diện (Response Time)** mà bác sĩ chờ trực tiếp khỏi **tổng thời gian xử lý nền (End-to-End Processing Time)**.
 
-1. **Rút ngắn mạnh Response Time cho bác sĩ:** Thay vì chờ 5–15 giây để Whisper chạy xong, `APIGateway` chỉ làm ba việc rất nhẹ: lưu tệp vào vùng lưu trữ nội bộ, ghi bản ghi `PENDING` vào `PostgreSQL` và phát một sự kiện AMQP vào `RabbitMQ`. Tổng thời gian của ba bước này thường dưới 100–200 ms. Bác sĩ nhận ngay mã `202 Accepted` và có thể chuyển sang ghi chú hoặc khám bệnh nhân tiếp theo mà trình duyệt không bị đứng.
-2. **Giải phóng luồng xử lý và tăng Concurrency:** Luồng HTTP ở `APIGateway` kết thúc gần như tức thì sau khi nhận `Broker Confirm` từ `RabbitMQ`. Nhờ không bị `Blocked Threads`, số kết nối đồng thời (`Concurrency`) mà cổng API chịu tải tăng lên nhiều lần mà không cần mở rộng phần cứng, giúp giữ ổn định ngân sách 15.000 USD (`BC01`).
-3. **Điều tiết tải bằng Queue Latency và Backpressure:** Khi lượng tệp âm thanh tăng đột biến đầu ca khám sáng, `RabbitMQ` đóng vai trò bộ đệm hấp thụ xung tải (load leveling). Các tác vụ nằm chờ trong hàng đợi theo nguyên tắc FIFO và được `TranscriptionWorker` lấy ra với `prefetch=1`, bảo đảm GPU/CPU không bị quá tải bộ nhớ (OOM). Thời gian chờ trong hàng đợi (**Queue latency**) có thể tăng nhẹ khi cao điểm, nhưng chỉ ảnh hưởng đến thời điểm văn bản xuất hiện trong hồ sơ chứ không làm sập máy chủ hay kéo chậm luồng tra cứu phác đồ trực tuyến (`QA01`).
-4. **Nâng cao khả năng chịu lỗi (Availability):** Nếu `TranscriptionWorker` khởi động lại đột ngột trong lúc giải mã, cơ chế `Manual ACK` khiến `RabbitMQ` tự đưa tác vụ trở lại hàng đợi (hoặc sang `Dead-Letter Queue` sau số lần thử nhất định). Tệp ghi âm của bác sĩ không bị mất và ứng dụng web chính vẫn hoạt động bình thường.
+Trước hết, thời gian phản hồi cho bác sĩ giảm mạnh. Thay vì chờ 5-15 giây để Whisper chạy xong, `APIGateway` chỉ cần lưu tệp vào ổ lưu trữ nội bộ, ghi một dòng `PENDING` vào `PostgreSQL` và gửi một thông điệp AMQP vào `RabbitMQ`. Cả ba thao tác này thường xong trong khoảng 100-250 ms. Bác sĩ nhận ngay phản hồi `202 Accepted` để tiếp tục khám cho bệnh nhân khác mà không bị treo màn hình.
 
-### 4.3. So sánh định tính và định lượng minh họa
+Tiếp theo, luồng HTTP ở `APIGateway` được giải phóng ngay khi nhận `Broker Confirm` từ `RabbitMQ`. Nhờ tránh được hiện tượng `Blocked Threads`, mức độ xử lý đồng thời (**Concurrency**) của máy chủ tăng lên đáng kể trên cùng phần cứng sẵn có, phù hợp với giới hạn ngân sách 15.000 USD (`BC01`).
+
+Ngoài ra, hàng đợi giúp điều tiết tải khi lượng tệp gửi lên tăng đột biến đầu ca khám sáng. Các tác vụ nằm chờ theo thứ tự trong `RabbitMQ` và được `TranscriptionWorker` rút ra từng việc một (`prefetch=1`), tránh tình trạng dồn nhiều tệp STT cùng lúc gây tràn bộ nhớ. Độ trễ chờ trong hàng đợi (**Queue latency**) có thể tăng nhẹ vào lúc cao điểm, nhưng nó chỉ làm văn bản xuất hiện chậm hơn vài giây trong hồ sơ chứ không làm nghẽn luồng tra cứu phác đồ trực tuyến (`QA01`). Nếu worker gặp sự cố và khởi động lại giữa chừng, cơ chế `Manual ACK` đảm bảo thông điệp không bị mất mà sẽ được cấp phát lại hoặc đẩy sang Dead-Letter Queue để kiểm tra.
+
+### 4.3. So sánh cơ chế đồng bộ và bất đồng bộ
 
 | Tiêu chí vận hành | Cơ chế đồng bộ (Synchronous REST) | Cơ chế bất đồng bộ (RabbitMQ + Worker) |
 | --- | --- | --- |
-| Độ trễ phản hồi người dùng (Response time) | 4.000 – 15.000 ms (bằng toàn bộ thời gian chạy STT + chờ GPU). | Khoảng 100 – 250 ms (lưu tệp + ghi DB + publish AMQP, trả `202 Accepted`). |
-| Tình trạng Blocked Threads ở API Gateway | Rất cao; mỗi yêu cầu khóa chặt 1 kết nối HTTP trong nhiều giây. | Rất thấp; luồng HTTP giải phóng ngay sau khi đẩy xong sự kiện. |
-| Khả năng chịu tải đột biến (Concurrency) | Dễ bão hòa thread pool, phát sinh `504 Gateway Timeout` khi cao điểm. | Hàng đợi hấp thụ xung tải; worker xử lý đều đặn theo năng lực phần cứng. |
-| Độ trễ bổ sung (Queue latency) | Không có hàng đợi tường minh, nhưng phát sinh chờ ẩn ở hàng đợi socket OS. | Có queue latency đo lường được; cho phép giám sát độ dài hàng đợi và cảnh báo sớm. |
-| Khả năng phục hồi khi Worker lỗi | Mất yêu cầu hiện tại, bác sĩ phải tải tệp lại từ đầu. | Broker giữ thông điệp (persistent + Manual ACK), tự thử lại hoặc đưa vào DLQ. |
+| Độ trễ phản hồi người dùng (Response time) | 4.000 - 15.000 ms (bằng toàn bộ thời gian chạy STT và chờ tài nguyên). | Khoảng 100 - 250 ms (lưu tệp, ghi DB, publish AMQP và trả `202 Accepted`). |
+| Tình trạng Blocked Threads ở API Gateway | Rất cao; mỗi yêu cầu giữ chặt 1 kết nối HTTP trong nhiều giây. | Rất thấp; luồng HTTP giải phóng ngay sau khi đẩy sự kiện vào hàng đợi. |
+| Khả năng chịu tải đột biến (Concurrency) | Dễ bão hòa thread pool, phát sinh `504 Gateway Timeout` khi cao điểm. | Hàng đợi hấp thụ xung tải; worker giải quyết đều theo năng lực phần cứng. |
+| Độ trễ hàng đợi (Queue latency) | Không có hàng đợi tường minh, nhưng phát sinh chờ ẩn ở hàng đợi socket OS. | Có queue latency đo đếm được, dễ đặt ngưỡng giám sát và cảnh báo sớm. |
+| Phục hồi khi Worker gặp lỗi | Mất yêu cầu hiện tại, bác sĩ phải tải tệp lại từ đầu. | Broker giữ thông điệp (persistent + Manual ACK), tự thử lại hoặc đưa vào DLQ. |
 
-Tóm lại, chuyển quy trình Speech-to-Text sang hàng đợi bất đồng bộ không làm thuật toán Whisper chạy nhanh hơn về mặt toán học, nhưng biến một tác vụ nặng thành tác vụ nền không chặn người dùng. Nhờ tách rời tầng tiếp nhận và tầng tính toán, IMRS vừa cải thiện rõ rệt trải nghiệm phản hồi cho bác sĩ, vừa bảo vệ tài nguyên máy chủ nội bộ cho các truy vấn hỏi đáp AI cần độ trễ thấp.
+Như vậy, chuyển quy trình Speech-to-Text sang hàng đợi bất đồng bộ không làm mô hình Whisper chạy nhanh hơn về mặt tính toán, nhưng biến tác vụ nặng thành xử lý nền không chặn người dùng. Nhờ tách rời khâu tiếp nhận khỏi khâu suy luận, hệ thống vừa giữ phản hồi mượt cho bác sĩ vừa bảo vệ tài nguyên máy chủ cho các truy vấn hỏi đáp AI cần độ trễ thấp.
