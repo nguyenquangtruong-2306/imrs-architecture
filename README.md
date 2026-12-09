@@ -48,7 +48,7 @@ imrs-architecture/
 | Lab 4 | AI-Assisted RAG Design & ADRs | [lab4/LAB4_RAG_DESIGN.md](lab4/LAB4_RAG_DESIGN.md), [ADR-0001](adr/0001-chon-vector-store.md), [ADR-0002](adr/0002-co-che-phan-quyen-truy-xuat.md) |
 | Lab 5 | C4 Model, LLM Serving & Capacity Estimation | [lab5/LAB5_C4_SERVING.md](lab5/LAB5_C4_SERVING.md), [IMRS_Capacity_Estimation.xlsx](lab5/IMRS_Capacity_Estimation.xlsx), [ADR-0003](adr/0003-cau-hinh-dynamic-batching.md) |
 | Lab 6 | ATAM Evaluation (Multi-Agent CAAN) & Guardrails | [lab6/LAB6_EVALUATION_REPORT.md](lab6/LAB6_EVALUATION_REPORT.md), [ADR-0004](adr/0004-guardrails-cho-he-da-tac-nhan.md) |
-| Lab 7 | arc42 SAD, LLMOps & Docs-as-code CI | [docs/SAD.md](docs/SAD.md), [AI_LOG.md](AI_LOG.md), [docs-check.yml](.github/workflows/docs-check.yml) |
+| Lab 7 | arc42 SAD, LLMOps & Docs-as-code CI | [docs/SAD.md](docs/SAD.md), [AI_LOG.md](AI_LOG.md), [docs-check.yml](.github/workflows/docs-check.yml), [LAB7_DOCSAS_CODE_EVIDENCE.md](lab7/LAB7_DOCSAS_CODE_EVIDENCE.md) |
 
 ## Hướng dẫn kiểm tra cục bộ
 
