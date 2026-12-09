@@ -19,7 +19,8 @@ imrs-architecture/
 │   ├── 0001-chon-vector-store.md
 │   ├── 0002-co-che-phan-quyen-truy-xuat.md
 │   ├── 0003-cau-hinh-dynamic-batching.md
-│   └── 0004-guardrails-cho-he-da-tac-nhan.md
+│   ├── 0004-guardrails-cho-he-da-tac-nhan.md
+│   └── 0005-chien-luoc-quan-ly-phien-ban-va-rollback-llmops.md
 ├── lab1/LAB1_REPORT.md                       # Lab 1: Architectural Drivers & 3 kịch bản ASR chuẩn 6 thành phần
 ├── lab2/LAB2_DIAGRAMS.md                     # Lab 2: C4 Container, 5-Layer View, MVC, Class & Data Model
 ├── lab3/LAB3_DYNAMIC.md                      # Lab 3: C&C View (RabbitMQ), Sequence Diagram & phân tích độ trễ

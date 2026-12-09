@@ -324,6 +324,7 @@ Mọi quyết định kiến trúc có ảnh hưởng dài hạn đều được
 | [ADR-0002](../adr/0002-co-che-phan-quyen-truy-xuat.md) | Cơ chế phân quyền truy xuất tài liệu RAG | Accepted | Dùng lọc metadata ngay trong truy vấn vector (Filterable HNSW trên Payload Index `allowed_role`) kết hợp xác thực vai trò phía máy chủ tại `AccessPolicy`. |
 | [ADR-0003](../adr/0003-cau-hinh-dynamic-batching.md) | Cấu hình Dynamic Batching trên 1 GPU RTX 4090 | Accepted | Chọn `MAX_BATCH_SIZE = 4`, `MAX_WAIT_TIME = 50 ms`, `MAX_QUEUE_SIZE = 64` và bật SSE streaming dựa trên bảng tính Excel và mô phỏng `asyncio`. |
 | [ADR-0004](../adr/0004-guardrails-cho-he-da-tac-nhan.md) | Guardrails đa lớp cho hệ đa tác nhân CAAN | Accepted | Áp dụng 4 lớp kiểm soát xác định: `ExecutionGovernor`, Container Sandbox không mạng, Human-in-the-loop cho thao tác ghi, và Least Privilege + Redis Scoped State + `AuditLog`. |
+| [ADR-0005](../adr/0005-chien-luoc-quan-ly-phien-ban-va-rollback-llmops.md) | Quản lý phiên bản và rollback LLMOps nội bộ | Accepted | Dùng MLflow Model Registry nội bộ, Git semantic tags cho prompt và blue/green alias trên Qdrant để rollback trong < 2 phút. |
 
 ---
 
